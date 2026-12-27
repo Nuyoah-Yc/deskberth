@@ -17,6 +17,7 @@ data class NetworkServiceView(val available: Boolean, val message: String? = nul
  * @property devices 已批准的设备数，不含桌面
  * @property pending 等待批准的设备数
  * @property desktops 加入的桌面数
+ * @property ownerDesktop 为哪台桌面自动建的专属网络，值为桌面名称；手动新建的为空
  */
 data class NetworkView(
     val id: String,
@@ -27,6 +28,7 @@ data class NetworkView(
     val devices: Int,
     val pending: Int,
     val desktops: Int,
+    val ownerDesktop: String? = null,
 )
 
 data class NetworkOverview(val service: NetworkServiceView, val networks: List<NetworkView>)
@@ -70,10 +72,20 @@ data class NetworkWriteRequest(val name: String? = null, val subnet: String? = n
  */
 data class DeviceWriteRequest(val name: String? = null, val approved: Boolean? = null, val ip: String? = null)
 
-/** 加入了虚拟网络的桌面。 */
+/**
+ * 使用人看到的设备管理。
+ *
+ * @property manageable 能否由使用人批准；网络里还有别人的桌面时不能，此时 [devices] 为空
+ * @property approval 新设备是否要批准
+ * @property devices 网络里的设备，不含桌面；等待批准的在前
+ */
+data class DesktopDevices(val manageable: Boolean, val approval: Boolean, val devices: List<DeviceView>)
+
+/** 加入了虚拟网络的桌面；[own] 为 true 表示网络是它专属的。 */
 class NetworkDesktop {
     var id: Long = 0
     var name: String = ""
     var networkId: String = ""
     var member: String = ""
+    var own: Boolean = false
 }

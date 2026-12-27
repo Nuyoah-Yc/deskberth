@@ -12,7 +12,8 @@
 .net-guide .icon { flex: none; margin-top: 3px; color: var(--blue); }
 .net-guide a { color: var(--blue); }
 
-.net-list { display: flex; flex-direction: column; gap: 4px; }
+/* 每台桌面都可以有自己的网络，多了之后在列表里滚动 */
+.net-list { display: flex; flex-direction: column; gap: 4px; max-height: 620px; overflow-y: auto; }
 .net-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px; padding: 9px 12px; border-radius: var(--r-sm); text-align: left; transition: background .2s var(--ease-premium); }
 .net-item:hover { background: var(--hover-bg); }
 .net-item.is-active { background: var(--blue-soft); }

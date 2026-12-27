@@ -1,4 +1,5 @@
 import { crudPage, httpClient, type QueryParams } from '@/api'
+import type { DeviceRow } from '@/modules/network/api'
 import type { DesktopEndpoint } from './utils/address'
 
 /** 桌面的整体状态，与后端 DesktopStatus 一致 */
@@ -137,6 +138,8 @@ export interface DesktopRow {
   /** 加入的虚拟网络，以及在里面的地址 */
   networkId: string | null
   networkIp: string | null
+  /** 网络是为这台桌面自动建的，桌面删除或换到别的网络时一起删除 */
+  ownNetwork: boolean
   /** 保存这台桌面全部文件的数据卷 */
   dataVolume: string
   /** 等待合并进数据卷的旧目录，每行一个；重建容器后为空 */
@@ -173,7 +176,7 @@ export interface DesktopWriteRequest {
   hostAccess?: boolean
   microphone?: boolean
   webcam?: boolean
-  /** 加入的虚拟网络，空字符串表示退出；不传表示不变 */
+  /** 加入的虚拟网络，NEW_NETWORK 表示新建一个专属的，空字符串表示退出；不传表示不变 */
   networkId?: string
   /** 使用人，整体替换；不传表示不变 */
   userIds?: number[]
@@ -266,6 +269,17 @@ export interface MyDesktopSnapshot {
   at: string
 }
 
+/** 不加入已有的虚拟网络，而是为桌面新建一个专属的 */
+export const NEW_NETWORK = 'new'
+
+/** 使用人能看到的设备；manageable 为 false 时网络里还有别人的桌面，由管理员批准 */
+export interface DesktopDevices {
+  manageable: boolean
+  /** 新设备是否要批准 */
+  approval: boolean
+  devices: DeviceRow[]
+}
+
 const BASE = '/desktop/instances'
 const MINE = '/my/desktops'
 
@@ -302,5 +316,8 @@ export const myDesktopApi = {
   operate: (id: number, action: DesktopAction) => httpClient.post<void>(`${MINE}/${id}/${action}`),
   connection: (id: number) => httpClient.post<DesktopConnection>(`${MINE}/${id}/connection`),
   screen: (id: number) => httpClient.download(`${MINE}/${id}/screen`),
+  devices: (id: number) => httpClient.get<DesktopDevices>(`${MINE}/${id}/devices`),
+  saveDevice: (id: number, device: string, body: { name?: string; approved?: boolean }) => httpClient.put<void>(`${MINE}/${id}/devices/${device}`, body),
+  removeDevice: (id: number, device: string) => httpClient.delete<void>(`${MINE}/${id}/devices/${device}`),
   stream: (signal: AbortSignal) => httpClient.open(`${MINE}/stream`, signal),
 }

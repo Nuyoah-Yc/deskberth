@@ -46,6 +46,9 @@ class DesktopInstance {
     var lastError: String? = null
     var createBy: String? = null
     var networkId: String? = null
+
+    /** [networkId] 是为这台桌面自动建的，不再使用时一起删除。 */
+    var ownNetwork: Boolean = false
     var networkIp: String? = null
     var networkMember: String? = null
     var networkIdentity: String? = null

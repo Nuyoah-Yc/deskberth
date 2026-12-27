@@ -21,6 +21,8 @@ export interface NetworkRow {
   devices: number
   pending: number
   desktops: number
+  /** 为哪台桌面自动建的专属网络；手动新建的为空 */
+  ownerDesktop: string | null
 }
 
 export interface NetworkOverview {

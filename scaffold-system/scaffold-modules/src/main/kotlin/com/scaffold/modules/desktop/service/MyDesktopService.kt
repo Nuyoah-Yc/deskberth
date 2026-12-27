@@ -8,11 +8,14 @@ import com.scaffold.modules.desktop.domain.OperationKind
 import com.scaffold.modules.desktop.domain.RuntimeSnapshot
 import com.scaffold.modules.desktop.domain.myDesktop
 import com.scaffold.modules.desktop.mapper.DesktopMapper
+import com.scaffold.modules.network.domain.DesktopDevices
+import com.scaffold.modules.network.domain.DeviceWriteRequest
+import com.scaffold.modules.network.service.VirtualNetworkService
 import org.springframework.stereotype.Service
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 
 /**
- * 「我的桌面」：使用人打开和启停分配给自己的桌面。
+ * 「我的桌面」：使用人打开和启停分配给自己的桌面，批准要连接它的设备。
  * 是否可用只看有没有分配，与角色、菜单和数据权限无关；每次调用都重新核对，取消分配后立即失效。
  */
 @Service
@@ -21,6 +24,7 @@ class MyDesktopService(
     private val monitor: DesktopMonitor,
     private val operator: DesktopOperator,
     private val desktops: DesktopService,
+    private val networks: VirtualNetworkService,
 ) {
 
     fun snapshot(): MyDesktopSnapshot = viewFor(currentUsername(), monitor.snapshot())
@@ -49,6 +53,18 @@ class MyDesktopService(
     fun connection(id: Long): Map<String, Any?> = desktops.connectionOf(requireAssigned(id))
 
     fun screen(id: Long): ByteArray = desktops.screenOf(requireAssigned(id))
+
+    // ── 虚拟网络里的设备 ──
+
+    fun devices(id: Long): DesktopDevices = networks.devicesFor(networkOf(id), assignedIds())
+
+    fun saveDevice(id: Long, device: String, request: DeviceWriteRequest) = networks.saveDeviceFor(networkOf(id), assignedIds(), device, request)
+
+    fun removeDevice(id: Long, device: String) = networks.removeDeviceFor(networkOf(id), assignedIds(), device)
+
+    private fun networkOf(id: Long): String = requireAssigned(id).networkId ?: throw BusinessException("这台桌面没有加入虚拟网络")
+
+    private fun assignedIds(): Set<Long> = mapper.selectAssigned(currentUsername()).map { it.id }.toSet()
 
     /** 没有分配和不存在返回同一提示，不暴露桌面是否存在。 */
     private fun requireAssigned(id: Long): DesktopInstance {

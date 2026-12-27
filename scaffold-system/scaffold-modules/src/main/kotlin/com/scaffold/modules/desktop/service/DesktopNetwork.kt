@@ -7,6 +7,7 @@ import com.scaffold.modules.desktop.domain.networkDetached
 import com.scaffold.modules.desktop.engine.ContainerEngine
 import com.scaffold.modules.desktop.engine.ContainerSnapshot
 import com.scaffold.modules.desktop.engine.EngineException
+import com.scaffold.modules.network.domain.NetworkWriteRequest
 import com.scaffold.modules.network.service.ControllerException
 import com.scaffold.modules.network.service.VirtualNetworkService
 import org.slf4j.LoggerFactory
@@ -38,17 +39,53 @@ class DesktopNetwork(
         val member = identity.substringBefore(':')
         instance.networkIp = networks.register(networkId, member, instance.instanceName)
         instance.networkId = networkId
+        instance.ownNetwork = false
         instance.networkMember = member
         instance.networkIdentity = identity
     }
 
-    /** 从网络里移除桌面。虚拟网络服务不可用时只记录日志，不能因此删不掉桌面；留下的设备可以在「虚拟网络」里移除。 */
-    fun leave(networkId: String?, member: String?) {
+    /** 新建一个和桌面同名的专属网络并加入。 */
+    fun joinNew(instance: DesktopInstance) {
+        val networkId = networks.create(NetworkWriteRequest(name = instance.instanceName))
+        try {
+            join(instance, networkId)
+        } catch (ex: RuntimeException) {
+            discard(networkId, instance.id)
+            throw ex
+        }
+        instance.ownNetwork = true
+    }
+
+    /**
+     * 从网络里移除桌面 [desktopId]；[own] 为 true 时网络是它专属的，没有别的桌面在用就一起删除。
+     * 虚拟网络服务不可用时只记录日志，不能因此删不掉桌面；留下的设备和网络可以在「虚拟网络」里移除。
+     */
+    fun leave(desktopId: Long, networkId: String?, member: String?, own: Boolean) {
         if (networkId == null || member == null) return
         try {
             networks.unregister(networkId, member)
         } catch (ex: ControllerException) {
             log.warn("设备 {} 没有从虚拟网络 {} 移除：{}", member, networkId, ex.message)
+            return
+        }
+        if (own) discard(networkId, desktopId)
+    }
+
+    private fun discard(networkId: String, desktopId: Long) {
+        try {
+            networks.removeUnused(networkId, desktopId)
+        } catch (ex: ControllerException) {
+            log.warn("专属的虚拟网络 {} 没有删除：{}", networkId, ex.message)
+        }
+    }
+
+    /** 桌面改名后，专属网络跟着改名；管理员另外起过名字的保持不变。改不了不影响桌面。 */
+    fun rename(instance: DesktopInstance, before: String) {
+        val networkId = instance.networkId?.takeIf { instance.ownNetwork && instance.instanceName != before } ?: return
+        try {
+            networks.renameIfNamed(networkId, before, instance.instanceName)
+        } catch (ex: ControllerException) {
+            log.warn("专属的虚拟网络 {} 没有改名：{}", networkId, ex.message)
         }
     }
 

@@ -6,7 +6,7 @@ import { FormDialog } from '@/components/business'
 import { pushToast, toastError } from '@/composables/toast'
 import { hasPermission } from '@/directives/permission'
 import { pattern, range, required, validate, type Rule } from '@/utils/validate'
-import { desktopApi, type DesktopOptions, type DesktopRow, type DesktopWriteRequest, type SubscriptionView } from '../api'
+import { desktopApi, NEW_NETWORK, type DesktopOptions, type DesktopRow, type DesktopWriteRequest, type SubscriptionView } from '../api'
 import { nodeOptions } from '../utils/format'
 import SubscriptionStatus from './SubscriptionStatus.vue'
 
@@ -75,13 +75,18 @@ const networkOptions = computed<SelectOption[]>(() => {
   const current = props.row?.networkId
   // 服务不可用或网络已被删除时，也要如实显示现在的设置
   if (current && options.value && !listed.some(item => item.value === current)) listed.unshift({ label: options.value.networks ? '原来的网络（已不存在）' : '保持现在的网络', value: current, hint: current })
-  return [{ label: '不加入', value: '' }, ...listed]
+  // 服务可用时才能新建；已经有专属网络的不用再建
+  const create = options.value?.networks && !props.row?.ownNetwork ? [{ label: '新建一个专属网络', value: NEW_NETWORK, hint: '推荐' }] : []
+  return [...create, { label: '不加入', value: '' }, ...listed]
 })
+/** 换走或退出后，原来的专属网络会被删除 */
+const dropsOwnNetwork = computed(() => Boolean(props.row?.ownNetwork) && form.networkId !== props.row?.networkId)
 const networkHint = computed(() => {
   if (options.value && !options.value.networks) return '虚拟网络没有启用，或者暂时连不上，现在不能加入新的网络。原因见「虚拟网络」菜单'
-  if (options.value && !options.value.networks?.length) return '还没有虚拟网络。在「虚拟网络」菜单里新建后，这里就可以选择'
+  if (dropsOwnNetwork.value) return '保存后，这台桌面原来的专属网络会被删除，里面的设备要用新的网络 ID 重新加入'
   if (!form.networkId) return '加入后，桌面会多一块虚拟网卡，和网络里的设备互相访问，在任何地方都能打开这台桌面'
   // 接入后还没重建过的桌面不在自己的网络里，重启时才会重建
+  if (form.networkId === NEW_NETWORK && !editing.value) return '和桌面同名，只给它用，创建后在「虚拟网络」菜单里能看到。使用人可以自己批准设备'
   const effect = !editing.value ? '' : props.row?.composeProject ? '。这台桌面是接入的，重启后才会加入' : '。保存后立即生效，不用重启'
   const address = form.networkId === props.row?.networkId ? `这台桌面的地址是 ${props.row.networkIp}。` : ''
   return `${address}桌面和网络里的设备可以互相访问，打开桌面仍然要输入登录密码${effect}`
@@ -89,7 +94,7 @@ const networkHint = computed(() => {
 const usersBefore = computed(() => (props.row?.users ?? []).map(user => user.userId))
 const usersChanged = computed(() => form.userIds.length !== usersBefore.value.length || usersBefore.value.some(id => !form.userIds.includes(id)))
 const usersHint = computed(() => {
-  if (usersBefore.value.some(id => !form.userIds.includes(id))) return '移除使用人会更换桌面的登录密码，重启桌面后生效，之后对方就打不开了'
+  if (usersBefore.value.some(id => !form.userIds.includes(id))) return `移除使用人会更换桌面的登录密码，重启桌面后生效，之后对方就打不开了${props.row?.networkId ? '。对方批准过的设备还在虚拟网络里，请到「虚拟网络」菜单里移除' : ''}`
   return '对方登录后，在「我的桌面」里打开、启动和停止这台桌面，看不到后台菜单'
 })
 const zones = ((Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? ['America/New_York', 'America/Los_Angeles', 'Asia/Shanghai'])
@@ -295,7 +300,7 @@ async function submit() {
 
     <template v-else-if="tab === 'network'">
       <Field label="虚拟网络" group span :hint="networkHint">
-        <Select v-model="form.networkId" :options="networkOptions" />
+        <Select v-model="form.networkId" :options="networkOptions" filterable empty-text="没有匹配的网络" />
       </Field>
       <Field label="订阅链接" required span :error="errors.subscriptionUrl" :hint="urlHint">
         <div class="desk-sub-link">

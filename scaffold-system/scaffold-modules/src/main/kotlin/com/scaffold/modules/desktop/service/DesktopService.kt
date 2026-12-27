@@ -18,6 +18,7 @@ import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.DesktopStatus
 import com.scaffold.modules.desktop.domain.DesktopUser
 import com.scaffold.modules.desktop.domain.DesktopWriteRequest
+import com.scaffold.modules.desktop.domain.NEW_NETWORK
 import com.scaffold.modules.desktop.domain.NetworkCheck
 import com.scaffold.modules.desktop.domain.RemoveScope
 import com.scaffold.modules.desktop.domain.RuntimeSnapshot
@@ -130,7 +131,7 @@ class DesktopService(
         val latest = desktops.lastOrNull()
         val image = monitor.desktopImage()
         // 知道网络 ID 就能申请加入，所以只告诉能新增或编辑桌面的人
-        val choices = if (mayConfigure()) networks.choices() else null
+        val choices = if (mayConfigure()) hiddenNetworks(visible).let { hidden -> networks.choices()?.filter { it.id !in hidden } } else null
         return mapOf(
             "image" to mapOf("name" to image, "available" to engineCall { monitor.isDesktopImage(engine.image(image)) }),
             // 没有分配权限时不下发账号名单
@@ -144,8 +145,8 @@ class DesktopService(
                 "timezone" to (latest?.timezone ?: "America/Los_Angeles"),
                 "scale" to (latest?.scale ?: 1),
                 "memoryMb" to params.int("desktop.memory.default", 6144),
-                // 有网络就默认加入：沿用最近一台桌面的，没有时用第一个
-                "networkId" to (choices?.firstOrNull { it.id == latest?.networkId } ?: choices?.firstOrNull())?.id,
+                // 虚拟网络服务可用时，默认为每台桌面新建一个专属网络
+                "networkId" to choices?.let { NEW_NETWORK },
             ),
         )
     }
@@ -200,11 +201,11 @@ class DesktopService(
         requireUnique(row)
         val users = request.userIds.orEmpty().toSet()
         requireAssignable(emptySet(), users)
-        trimToNull(request.networkId)?.let { id -> engineCall { network.join(row, id) } }
+        trimToNull(request.networkId)?.let { joinNetwork(row, it) }
         try {
             mapper.insert(row, currentUsername())
         } catch (ex: RuntimeException) {
-            network.leave(row.networkId, row.networkMember)
+            network.leave(row.id, row.networkId, row.networkMember, row.ownNetwork)
             throw ex
         }
         users.forEach { mapper.insertUser(row.id, it, currentUsername()) }
@@ -218,6 +219,7 @@ class DesktopService(
     fun update(id: Long, request: DesktopWriteRequest): Boolean {
         val row = requireVisible(id)
         val (url, node) = row.subscriptionUrl to row.proxyNode
+        val name = row.instanceName
         val before = mapper.selectUserIds(id).toSet()
         val users = request.userIds?.toSet() ?: before
         requireAssignable(before, users)
@@ -226,13 +228,19 @@ class DesktopService(
         applyConfig(row, request)
         requireUnique(row)
         val next = if (row.subscriptionUrl == url) null else fetchSubscription(row)
-        val networkBefore = row.networkId
+        val (networkBefore, ownBefore) = row.networkId to row.ownNetwork
         switchNetwork(row, request.networkId)
-        mapper.updateConfig(row, currentUsername())
+        try {
+            mapper.updateConfig(row, currentUsername())
+        } catch (ex: RuntimeException) {
+            if (row.networkId != networkBefore) network.leave(id, row.networkId, row.networkMember, row.ownNetwork)
+            throw ex
+        }
         if (row.networkId != networkBefore) {
-            network.leave(networkBefore, row.networkMember)
+            network.leave(id, networkBefore, row.networkMember, ownBefore)
             operator.refreshVirtualNetwork(id)
         }
+        network.rename(row, name)
         (before - users).forEach { mapper.deleteUser(id, it) }
         (users - before).forEach { mapper.insertUser(id, it, currentUsername()) }
         monitor.touch()
@@ -298,11 +306,22 @@ class DesktopService(
     private fun switchNetwork(row: DesktopInstance, networkId: String?) {
         if (networkId == null) return
         val wanted = trimToNull(networkId)
-        if (wanted == row.networkId) return
-        if (wanted != null) return engineCall { network.join(row, wanted) }
+        if (wanted == row.networkId || wanted == NEW_NETWORK && row.ownNetwork) return
+        if (wanted != null) return joinNetwork(row, wanted)
         row.networkId = null
         row.networkIp = null
+        row.ownNetwork = false
     }
+
+    private fun joinNetwork(row: DesktopInstance, wanted: String) = engineCall {
+        if (wanted == NEW_NETWORK) return@engineCall network.joinNew(row)
+        if (wanted in hiddenNetworks(mapper.selectVisibleIds(DataScopeContext.current()).toSet())) throw BusinessException("虚拟网络不存在，可能已被删除")
+        network.join(row, wanted)
+    }
+
+    /** 别人桌面的专属网络：加入之后就能连到那台桌面，所以数据权限范围之外的既不显示，也不能加入。 */
+    private fun hiddenNetworks(visible: Set<Long>): Set<String> =
+        mapper.selectAll().filter { it.ownNetwork && it.id !in visible }.mapNotNull { it.networkId }.toSet()
 
     private fun mayAssign(): Boolean = permissions.hasPermission(currentUsername(), PERMISSION_ASSIGN)
 

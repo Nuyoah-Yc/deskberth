@@ -6,6 +6,7 @@ import com.scaffold.common.domain.PageResult
 import com.scaffold.common.exception.BusinessException
 import com.scaffold.common.util.requireText
 import com.scaffold.common.util.trimToNull
+import com.scaffold.modules.network.domain.DesktopDevices
 import com.scaffold.modules.network.domain.DeviceView
 import com.scaffold.modules.network.domain.DeviceWriteRequest
 import com.scaffold.modules.network.domain.NetworkChoice
@@ -53,7 +54,7 @@ class VirtualNetworkService(private val controller: ZeroTierController, private 
         val (approved, pending) = controller.members(network.id).filter { it.id !in ids }.partition { it.approved }
         return NetworkView(
             network.id, network.name ?: network.id, subnetOf(network)?.toString(), network.path("private").asBoolean(true),
-            timeOf(network), approved.size, pending.size, desktops.size,
+            timeOf(network), approved.size, pending.size, desktops.size, desktops.firstOrNull { it.own }?.name,
         )
     }
 
@@ -120,7 +121,7 @@ class VirtualNetworkService(private val controller: ZeroTierController, private 
         val matched = devicesOf(networkId)
             .filter { approved == null || it.approved == approved }
             .filter { word == null || listOf(it.id, it.name, it.ip, it.source).any { text -> text?.contains(word, ignoreCase = true) == true } }
-            .sortedWith(compareBy({ it.approved }, { it.desktopId == null }, { it.ip?.let(::parseIp) }, { it.id }))
+            .sortedWith(DEVICE_ORDER)
         PageResult.of(matched.drop(query.offset()).take(query.normalizedPageSize()), matched.size.toLong(), query)
     }
 
@@ -183,7 +184,45 @@ class VirtualNetworkService(private val controller: ZeroTierController, private 
         return formatIp(ip)
     }
 
+    // ── 供使用人使用 ──
+
+    /** [mine] 为分配给当前账号的桌面。设备获准后能连接网络里的全部桌面，所以只有这些桌面都归他用时才能由他批准。 */
+    fun devicesFor(networkId: String, mine: Set<Long>): DesktopDevices = call {
+        val approval = requireNetwork(networkId).path("private").asBoolean(true)
+        if (!managedBy(networkId, mine)) DesktopDevices(false, approval, emptyList())
+        else DesktopDevices(true, approval, devicesOf(networkId).filter { it.desktopId == null }.sortedWith(DEVICE_ORDER))
+    }
+
+    /** 批准、停用和改名；只能处理已经申请加入的设备，不能指定地址。 */
+    fun saveDeviceFor(networkId: String, mine: Set<Long>, id: String, request: DeviceWriteRequest): Unit = call {
+        requireApplicant(networkId, mine, id)
+        saveDevice(networkId, id, request.copy(ip = null))
+    }
+
+    fun removeDeviceFor(networkId: String, mine: Set<Long>, id: String): Unit = call {
+        requireApplicant(networkId, mine, id)
+        removeDevice(networkId, id)
+    }
+
+    private fun managedBy(networkId: String, mine: Set<Long>): Boolean = mapper.selectDesktops().filter { it.networkId == networkId }.all { it.id in mine }
+
+    private fun requireApplicant(networkId: String, mine: Set<Long>, id: String) {
+        requireNetwork(networkId)
+        if (!managedBy(networkId, mine)) throw BusinessException("这个网络里还有别人的桌面，请联系管理员批准")
+        controller.member(networkId, requireDevice(networkId, id)) ?: throw BusinessException("设备不存在，可能已被移除")
+    }
+
     // ── 供桌面使用 ──
+
+    /** 删除专属网络，连同里面的设备；还有 [desktopId] 以外的桌面在用时保留。 */
+    fun removeUnused(id: String, desktopId: Long) {
+        if (mapper.selectDesktops().none { it.networkId == id && it.id != desktopId }) controller.deleteNetwork(id)
+    }
+
+    /** 名称仍是 [before] 时改为 [after]。 */
+    fun renameIfNamed(id: String, before: String, after: String) {
+        if (controller.network(id)?.name == before) controller.updateNetwork(id, mapOf("name" to after))
+    }
 
     /** 把桌面登记为已批准的设备并分配固定地址，返回这个地址；已经登记过的沿用原来的。 */
     fun register(networkId: String, member: String, name: String): String = call {
@@ -252,6 +291,7 @@ class VirtualNetworkService(private val controller: ZeroTierController, private 
         val DEVICE_ID = Regex("[0-9a-f]{10}")
         val PRIVATE = listOfNotNull(Subnet.parse("10.0.0.0/8"), Subnet.parse("192.168.0.0/16"))
         val DOCKER = checkNotNull(Subnet.parse("172.16.0.0/12"))
+        val DEVICE_ORDER: Comparator<DeviceView> = compareBy({ it.approved }, { it.desktopId == null }, { it.ip?.let(::parseIp) }, { it.id })
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
     }
 }

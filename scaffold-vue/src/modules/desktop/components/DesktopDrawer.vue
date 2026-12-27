@@ -132,7 +132,7 @@ const config = computed(() => {
     { label: '主机名', value: row.hostname },
     { label: '时区', value: row.timezone },
     { label: '内存 / CPU 上限', value: `${row.memoryMb / 1024} GB / ${row.cpuLimit ? `${row.cpuLimit} 核` : '不限制'}` },
-    { label: '虚拟网络', value: row.networkId ? `${row.networkIp}\n网络 ID ${row.networkId}` : '没有加入' },
+    { label: '虚拟网络', value: row.networkId ? `${row.networkIp}\n网络 ID ${row.networkId}${row.ownNetwork ? '（专属）' : ''}` : '没有加入' },
     { label: '订阅', value: row.subscriptionHost ? `${row.subscriptionHost} · ${nodeText(row)}` : '还没有填写，填写之后才能启动' },
     { label: '访问宿主机', value: row.hostAccess ? '允许' : '已隔离' },
     { label: '显示缩放', value: `${row.scale} 倍` },

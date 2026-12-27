@@ -9,6 +9,7 @@ import { pushToast } from '@/composables/toast'
 import { copyText } from '@/utils/clipboard'
 import { formatGb, formatUptime, myActions, NETWORK_STATE, STATUS } from '../utils/format'
 import DesktopScreen from './DesktopScreen.vue'
+import MyDevices from './MyDevices.vue'
 import StatusBadge from './StatusBadge.vue'
 
 const props = defineProps<{ desktop: MyDesktop; now: number }>()
@@ -57,7 +58,7 @@ const submit = (action: 'start' | 'stop' | 'restart') => operate(props.desktop, 
       </div>
 
       <section v-if="desktop.network" class="my-network" aria-label="虚拟网络">
-        <p><Icon name="globe" :size="14" /><span>不在同一个局域网时，装上 ZeroTier 并加入这个网络，就能打开桌面。第一次加入可能要等管理员批准。</span></p>
+        <p><Icon name="globe" :size="14" /><span>不在同一个局域网时，装上 ZeroTier 并加入这个网络，就能打开桌面。第一次加入要先批准。</span></p>
         <div><span>桌面 IP</span><code>{{ desktop.network.ip }}</code><Button variant="text" size="sm" icon="copy" @click="copy(desktop.network.ip, '桌面 IP')">复制</Button></div>
         <div><span>网络 ID</span><code>{{ desktop.network.id }}</code><Button variant="text" size="sm" icon="copy" @click="copy(desktop.network.id, '网络 ID')">复制</Button></div>
         <div>
@@ -65,6 +66,7 @@ const submit = (action: 'start' | 'stop' | 'restart') => operate(props.desktop, 
           <Button v-if="can.open && desktop.network.state === 'connected'" variant="text" size="sm" icon="external" @click="openOverNetwork(desktop.id, desktop.network, myDesktopApi.connection)">打开</Button>
           <em v-else>{{ NETWORK_STATE[desktop.network.state] }}</em>
         </div>
+        <MyDevices :key="desktop.network.id" :desktop-id="desktop.id" />
       </section>
 
       <div class="my-actions">

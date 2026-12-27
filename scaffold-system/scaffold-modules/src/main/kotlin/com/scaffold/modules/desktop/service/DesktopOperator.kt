@@ -88,7 +88,8 @@ class DesktopOperator(
             monitor.step(operation, "正在删除数据卷 $volume")
             engine.removeVolume(volume)
         }
-        network.leave(instance.networkId, instance.networkMember)
+        // 排队期间可能换过网络，以数据库为准
+        (mapper.selectById(instance.id) ?: instance).let { network.leave(it.id, it.networkId, it.networkMember, it.ownNetwork) }
         mapper.softDelete(instance.id, operatorName)
         monitor.warn(instance.id, null)
         locks.remove(instance.id)

@@ -56,6 +56,7 @@ async function submit() {
       <p v-if="scope !== 'RECORD'" class="desk-hint span-2">
         数据卷：<span class="code-chip">{{ current?.dataVolume }}</span>
       </p>
+      <p v-if="current?.ownNetwork" class="desk-hint span-2">这台桌面的专属虚拟网络会一起删除，里面的设备会失去连接。还有别的桌面在用时保留。</p>
       <p v-if="scope === 'DATA' && hasPermission('desktop:instance:backup')" class="desk-hint span-2">没有备份就无法找回。需要留底时，先在桌面详情的「备份」里备份一次。</p>
       <button type="submit" hidden aria-hidden="true" tabindex="-1" />
     </form>

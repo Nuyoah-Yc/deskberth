@@ -115,6 +115,146 @@ class VirtualNetworkApiTest {
         assertThat(devices(id).map { it["id"] }).containsExactly(laptop)
     }
 
+    // ── 专属网络 ──
+
+    /** 新建桌面时自动建一个专属网络，菜单里能看到，桌面删除时一起删除。 */
+    @Test
+    fun newDesktopGetsItsOwnNetwork() {
+        val desktop = createDesktop("name" to "设计组", "networkId" to "new", "start" to true)
+        await(desktop, "running")
+        val network = networks().single()
+        assertThat(network).containsEntry("name", "设计组").containsEntry("approval", true).containsEntry("desktops", 1).containsEntry("ownerDesktop", "设计组")
+        assertThat(row(desktop)).containsEntry("networkId", network["id"]).containsEntry("ownNetwork", true)
+        assertThat(row(desktop)["networkIp"] as String).isEqualTo((network["subnet"] as String).replace(".0/24", ".1"))
+        assertThat(sidecar()!!.running).isTrue()
+
+        val other = createDesktop("name" to "第二台", "networkId" to "new")
+        assertThat(networks().map { it["name"] }).containsExactly("设计组", "第二台")
+        assertThat(networks().map { it["subnet"] }).doesNotHaveDuplicates()
+
+        // 改名时跟着改；管理员另外起过的名字不动
+        update(desktop, "name" to "新名称")
+        assertThat(networks().first()).containsEntry("name", "新名称").containsEntry("ownerDesktop", "新名称")
+        ok(HttpMethod.PUT, "/api/networks/${network["id"]}", mapOf("name" to "自己起的"))
+        update(desktop, "name" to "又改名")
+        assertThat(networks().first()).containsEntry("name", "自己起的")
+
+        // 再选一次「新建」不会重复建
+        update(desktop, "networkId" to "new")
+        assertThat(networks()).hasSize(2)
+
+        ok(HttpMethod.DELETE, "/api/desktop/instances/$desktop")
+        awaitUntil { networks().map { it["name"] } == listOf("第二台") }
+        assertThat(row(other)).containsEntry("ownNetwork", true)
+    }
+
+    /** 换走或退出后删除专属网络；还有别的桌面在用时保留。手动建的网络从不自动删除。 */
+    @Test
+    fun ownNetworkIsRemovedOnlyWhenNobodyUsesIt() {
+        val manual = createNetwork("name" to "手动建的")
+        val first = createDesktop("name" to "甲", "networkId" to "new")
+        val own = row(first)["networkId"] as String
+        val second = createDesktop("name" to "乙", "networkId" to own)
+        assertThat(row(second)).containsEntry("ownNetwork", false)
+
+        update(first, "networkId" to manual)
+        assertThat(networks().map { it["id"] }).describedAs("乙还在用").containsExactlyInAnyOrder(manual, own)
+        assertThat(row(first)).containsEntry("ownNetwork", false).containsEntry("networkId", manual)
+
+        update(first, "networkId" to "new")
+        val replaced = row(first)["networkId"] as String
+        assertThat(replaced).isNotEqualTo(own)
+        update(first, "networkId" to "")
+        assertThat(networks().map { it["id"] }).containsExactlyInAnyOrder(manual, own)
+        assertThat(row(first)).containsEntry("networkId", null).containsEntry("ownNetwork", false)
+
+        // 名称重复，桌面没有建成，不能留下没人用的网络
+        rejected(HttpMethod.POST, "/api/desktop/instances", mapOf("name" to "甲", "remark" to "重名", "subscriptionUrl" to "https://sub.example.com/a", "networkId" to "new"), "名称已存在")
+        assertThat(networks()).hasSize(2)
+    }
+
+    /** 加入别人桌面的专属网络就能连到那台桌面，所以数据权限范围之外的看不到，也不能加入。 */
+    @Test
+    fun ownNetworksOfOthersCannotBeJoined() {
+        val foreign = createDesktop("name" to "管理员的", "networkId" to "new")
+        val shared = createNetwork("name" to "共用")
+        val id = row(foreign)["networkId"] as String
+        val editor = login("desktop:instance:list", "desktop:instance:add", dataScope = "SELF")
+
+        assertThat(mapList(options(editor)["networks"]).map { it["id"] }).containsExactly(shared)
+        assertThat((options(editor)["defaults"] as Map<*, *>)["networkId"]).isEqualTo("new")
+        fun create(name: String, network: String) =
+            restTemplate.exchangeJson("/api/desktop/instances", HttpMethod.POST, mapOf("name" to name, "subscriptionUrl" to "https://sub.example.com/a", "networkId" to network), editor)
+        assertThat(create("偷偷加入", id).body!!["message"] as String).contains("虚拟网络不存在")
+        assertThat(create("加入共用", shared).statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(create("自己的", "new").statusCode).describedAs("新建专属网络不需要管理虚拟网络的权限").isEqualTo(HttpStatus.OK)
+        assertThat(mapList(options()["networks"])).hasSize(3)
+    }
+
+    // ── 使用人批准设备 ──
+
+    @Test
+    fun peopleApproveDevicesForTheirOwnDesktop() {
+        val (user, headers) = person()
+        val desktop = createDesktop("name" to "分配的", "networkId" to "new", "userIds" to listOf(user))
+        val network = row(desktop)["networkId"] as String
+        val phone = "0123456789"
+        fun mine(method: HttpMethod, path: String = "", body: Any? = null) = restTemplate.exchangeJson("/api/my/desktops/$desktop/devices$path", method, body, headers)
+        fun list() = dataOf(mine(HttpMethod.GET).body)
+
+        assertThat(list()).containsEntry("manageable", true).containsEntry("approval", true).containsEntry("devices", emptyList<Any>())
+        // 不能凭空登记没有申请过的设备
+        assertThat(mine(HttpMethod.PUT, "/$phone", mapOf("approved" to true)).body!!["message"]).isEqualTo("设备不存在，可能已被移除")
+
+        save(network, phone, "approved" to false)
+        assertThat(mapList(list()["devices"]).single()).containsEntry("id", phone).containsEntry("approved", false)
+        // 批准时可以起名，但不能指定地址
+        assertThat(mine(HttpMethod.PUT, "/$phone", mapOf("approved" to true, "name" to "我的手机", "ip" to "1.2.3.4")).statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(devices(network).single { it["id"] == phone }).containsEntry("approved", true).containsEntry("name", "我的手机").containsEntry("ip", null)
+        val logged = jdbcTemplate.queryForList("SELECT module || action FROM sys_oper_log ORDER BY id DESC LIMIT 1", String::class.java).single()
+        assertThat(logged).isEqualTo("我的桌面修改设备")
+
+        // 桌面自己不在列表里，也不能动
+        val member = devices(network).single { it["desktopId"] != null }["id"]
+        assertThat(mapList(list()["devices"]).map { it["id"] }).containsExactly(phone)
+        assertThat(mine(HttpMethod.DELETE, "/$member").statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+
+        assertThat(mine(HttpMethod.PUT, "/$phone", mapOf("approved" to false)).statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(mapList(list()["devices"]).single()).containsEntry("approved", false)
+        assertThat(mine(HttpMethod.DELETE, "/$phone").statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(mapList(list()["devices"])).isEmpty()
+
+        // 不是使用人的不行，取消分配后也不行
+        val (_, stranger) = person()
+        assertThat(restTemplate.getJson("/api/my/desktops/$desktop/devices", stranger).body!!["message"]).isEqualTo("桌面不存在，或没有分配给你")
+        update(desktop, "userIds" to emptyList<Long>())
+        assertThat(mine(HttpMethod.GET).statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+    }
+
+    /** 设备获准后能连接网络里的全部桌面，所以还有别人的桌面时，使用人不能批准。 */
+    @Test
+    fun sharedNetworksStayWithTheAdministrator() {
+        val (user, headers) = person()
+        val network = createNetwork("name" to "共用")
+        val mine = createDesktop("name" to "我的", "networkId" to network, "userIds" to listOf(user))
+        val other = createDesktop("name" to "别人的", "networkId" to network)
+        save(network, "0123456789", "name" to "谁的手机")
+        fun list() = dataOf(restTemplate.getJson("/api/my/desktops/$mine/devices", headers).body)
+        fun approve() = restTemplate.exchangeJson("/api/my/desktops/$mine/devices/0123456789", HttpMethod.PUT, mapOf("approved" to true), headers)
+
+        assertThat(list()).containsEntry("manageable", false).containsEntry("devices", emptyList<Any>())
+        assertThat(approve().body!!["message"] as String).contains("别人的桌面", "管理员")
+        assertThat(devices(network, "state=approved").map { it["desktopId"] }).doesNotContainNull()
+
+        // 全部桌面都归他用时就可以
+        update(other, "userIds" to listOf(user))
+        assertThat(list()).containsEntry("manageable", true)
+        assertThat(approve().statusCode).isEqualTo(HttpStatus.OK)
+
+        update(mine, "networkId" to "")
+        assertThat(restTemplate.getJson("/api/my/desktops/$mine/devices", headers).body!!["message"]).isEqualTo("这台桌面没有加入虚拟网络")
+    }
+
     // ── 桌面 ──
 
     @Test
@@ -122,7 +262,7 @@ class VirtualNetworkApiTest {
         val network = createNetwork("name" to "远程", "subnet" to "10.66.7.0/24")
         save(network, "0123456789", "approved" to true, "ip" to "10.66.7.1")
         assertThat(options()["networks"]).isEqualTo(listOf(mapOf("id" to network, "name" to "远程", "subnet" to "10.66.7.0/24")))
-        assertThat((options()["defaults"] as Map<*, *>)["networkId"]).isEqualTo(network)
+        assertThat((options()["defaults"] as Map<*, *>)["networkId"]).describedAs("默认新建专属网络").isEqualTo("new")
 
         val desktop = createDesktop("name" to "设计组", "networkId" to network, "start" to true)
         await(desktop, "running")
@@ -380,13 +520,22 @@ class VirtualNetworkApiTest {
 
     // ── 辅助 ──
 
+    /** 建一个没有任何角色的用户，返回主键和登录后的请求头。 */
+    private fun person(): Pair<Long, HttpHeaders> {
+        val name = "vnet_${System.nanoTime()}"
+        val id = jdbcTemplate.queryForObject(
+            "INSERT INTO sys_user (username, password, nickname, dept_id, status) SELECT ?, password, '使用人', 6, 1 FROM sys_user WHERE username = 'admin' RETURNING id", Long::class.java, name,
+        )!!
+        return id to bearerHeaders(TestAuthClient.login(restTemplate, name, "admin123"))
+    }
+
     /** 建一个只有这些权限的用户并登录。 */
-    private fun login(vararg permissions: String): HttpHeaders {
+    private fun login(vararg permissions: String, dataScope: String = "DEPT"): HttpHeaders {
         val name = "vnet_${System.nanoTime()}"
         val user = jdbcTemplate.queryForObject(
             "INSERT INTO sys_user (username, password, nickname, dept_id, status) SELECT ?, password, '权限', 6, 1 FROM sys_user WHERE username = 'admin' RETURNING id", Long::class.java, name,
         )!!
-        val role = jdbcTemplate.queryForObject("INSERT INTO sys_role (role_name, role_code, data_scope, sort, status) VALUES (?, ?, 'DEPT', 99, 1) RETURNING id", Long::class.java, name, name)!!
+        val role = jdbcTemplate.queryForObject("INSERT INTO sys_role (role_name, role_code, data_scope, sort, status) VALUES (?, ?, ?, 99, 1) RETURNING id", Long::class.java, name, name, dataScope)!!
         jdbcTemplate.update("INSERT INTO sys_user_role (user_id, role_id) VALUES (?, ?)", user, role)
         permissions.forEach { jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id) SELECT ?, id FROM sys_menu WHERE permission = ?", role, it) }
         return bearerHeaders(TestAuthClient.login(restTemplate, name, "admin123"))

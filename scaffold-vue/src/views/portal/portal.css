@@ -89,6 +89,14 @@
 .my-network div > span { flex: none; width: 46px; }
 .my-network code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); color: var(--ink); user-select: all; }
 .my-network em { flex: none; font-style: normal; }
+.my-network .my-devices { display: block; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.my-network .my-devices-head { align-items: center; margin: 0; color: var(--ink); }
+.my-network .my-devices-head .btn { margin-left: auto; }
+.my-devices ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.my-devices li { display: flex; align-items: center; gap: 6px; padding: 6px 0; }
+.my-network .my-devices li > div { display: block; flex: 1; min-width: 0; }
+.my-network .my-devices li > div > span { width: auto; color: var(--ink); }
+.my-devices small { display: block; margin-top: 2px; font-size: 12px; overflow-wrap: anywhere; }
 .my-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 4px; }
 /* 只有一台时不必缩成小卡片：画面放大，操作放在右侧 */
 @media (min-width: 900px) {

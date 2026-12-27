@@ -114,7 +114,7 @@ const removeDevice = (row: DeviceRow) => changeDevice(row, '移除设备', `确�
 <template>
   <ListPage
     title="虚拟网络"
-    desc="把自己的电脑、手机和远程桌面放进同一个虚拟网络，在任何地方都能直接打开桌面。"
+    desc="新建桌面时会自动建一个专属网络。把自己的电脑、手机也加进来，在任何地方都能直接打开桌面。"
     table-title="网络里的设备"
     :list="list"
     :columns="columns"
@@ -133,7 +133,7 @@ const removeDevice = (row: DeviceRow) => changeDevice(row, '移除设备', `确�
       <section v-if="selected" class="band reveal">
         <div class="net-head">
           <div>
-            <h2>{{ selected.name }}</h2>
+            <h2>{{ selected.name }} <Tag v-if="selected.ownerDesktop" tone="info">桌面专属</Tag></h2>
             <p>{{ selected.subnet ?? '没有设置网段' }} · {{ selected.approval ? '新设备需要批准' : '新设备不需要批准' }}</p>
           </div>
           <div class="net-id">
@@ -147,7 +147,7 @@ const removeDevice = (row: DeviceRow) => changeDevice(row, '移除设备', `确�
         </div>
         <p class="net-guide">
           <Icon name="info" :size="14" />
-          <span>在要使用桌面的设备上安装 <a :href="DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">ZeroTier</a>，用上面的网络 ID 加入{{ selected.approval ? '，再回到这里刷新并批准' : '' }}。桌面在新增或编辑桌面时选择加入。</span>
+          <span>在要使用桌面的设备上安装 <a :href="DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">ZeroTier</a>，用上面的网络 ID 加入{{ selected.approval ? '，再回到这里刷新并批准；桌面的使用人也可以在「我的桌面」里批准' : '' }}。{{ selected.ownerDesktop ? `这个网络是为「${selected.ownerDesktop}」建的，桌面删除或换到别的网络时会一起删除。` : '桌面在新增或编辑桌面时选择加入。' }}</span>
         </p>
       </section>
     </template>
@@ -167,7 +167,7 @@ const removeDevice = (row: DeviceRow) => changeDevice(row, '移除设备', `确�
         <EmptyState v-if="!service?.available" icon="alert" title="虚拟网络服务不可用" :desc="`${service?.message ?? ''}。桌面的其他功能不受影响。`">
           <Button icon="refresh" style="margin-top: 14px" :loading="list.loading.value" @click="list.load()">重新检查</Button>
         </EmptyState>
-        <EmptyState v-else icon="globe" title="还没有虚拟网络" desc="新建一个网络，之后创建桌面时会自动加入。">
+        <EmptyState v-else icon="globe" title="还没有虚拟网络" desc="新建桌面时会自动建一个专属网络，也可以在这里手动新建，让几台桌面共用。">
           <PermissionButton perm="network:virtual:add" variant="primary" icon="plus" style="margin-top: 14px" @click="openNetwork(null)">新增网络</PermissionButton>
         </EmptyState>
       </div>

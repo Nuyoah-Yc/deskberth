@@ -2,6 +2,9 @@ package com.scaffold.modules.desktop.domain
 
 import java.math.BigDecimal
 
+/** 不加入已有的虚拟网络，而是为桌面新建一个专属的。 */
+const val NEW_NETWORK = "new"
+
 /**
  * 桌面新增 / 修改。修改时未传的字段保持原值；可清空的文本字段传空字符串表示清空。
  *
@@ -22,7 +25,7 @@ import java.math.BigDecimal
  * @property microphone 是否按需转发麦克风
  * @property webcam 是否按需转发摄像头
  * @property hardwareKey 引用 desktop.hardware.<标识> 的标识，未传保留，空字符串解除关联
- * @property networkId 加入的虚拟网络，空字符串表示退出；不传表示不变
+ * @property networkId 加入的虚拟网络，[NEW_NETWORK] 表示为这台桌面新建一个，空字符串表示退出；不传表示不变
  * @property userIds 使用人的用户主键，整体替换；修改时不传表示不变
  * @property retained 继续使用已删除桌面保留下来的数据，值为那台桌面的主键（仅新增）；留空自动创建数据卷
  * @property start 新增后是否立即启动（仅新增）
