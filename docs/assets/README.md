@@ -16,7 +16,7 @@
 
 ## 官网与 README 宣传图
 
-这四张宣传图由图标的图形排列而成：每个泊位停一台桌面，互不相通。[桌面壁纸](../../desktop/root/usr/share/backgrounds/desktop/mountain-lake.png)是另一张图，由 AI 生成。
+这四张宣传图由图标的图形排列而成：每个泊位停一台桌面，互不相通。[桌面壁纸](../../desktop/root/usr/share/backgrounds/desktop/night-harbor.png)是另一张图，画的是夜晚的港湾，2560×1440，同样由矢量图形绘制。
 
 | 文件 | 尺寸（像素） | 用途 |
 |---|---|---|

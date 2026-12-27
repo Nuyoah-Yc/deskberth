@@ -3,10 +3,19 @@
 #   box-wallpaper IMG          只在这份数据第一次进入 KDE 桌面时设置，之后不再改动用户的选择
 #   box-wallpaper --force IMG  手动指定时覆盖当前壁纸
 FORCE=0; [ "${1:-}" = "--force" ] && { FORCE=1; shift; }
-IMG="${1:-/usr/share/backgrounds/desktop/mountain-lake.png}"
+IMG="${1:-/usr/share/backgrounds/desktop/night-harbor.png}"
 [ -r "$IMG" ] || exit 0
 DONE="${XDG_STATE_HOME:-$HOME/.local/state}/desktop-wallpaper-set"
-[ "$FORCE" = 0 ] && [ -e "$DONE" ] && exit 0
+
+# 镜像换过默认壁纸后，原来设置的文件就不在了，桌面会变成黑屏，要重新设置。用户自己选的图片不算。
+outdated() {
+  local image
+  while IFS= read -r image; do
+    [ -e "$image" ] || return 0
+  done < <(sed -n 's|^Image=file://\(/usr/share/backgrounds/desktop/.*\)$|\1|p' "${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.desktop-appletsrc" 2>/dev/null)
+  return 1
+}
+[ "$FORCE" = 0 ] && [ -e "$DONE" ] && ! outdated && exit 0
 
 # 要等 plasmashell 就绪才能设置。
 for _ in $(seq 1 30); do

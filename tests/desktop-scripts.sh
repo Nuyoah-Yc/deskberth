@@ -188,15 +188,23 @@ grep -Fxq 'Exec=/usr/local/bin/box-wallpaper' "$T/config/.config/autostart/deskt
 mock sleep 'exit 0'
 mock plasma-apply-wallpaperimage 'echo "$1" >> "$T/wall-settings"; [ "$MODE" != wallfail ]'
 sed "/^IMG=/s|/usr/share/backgrounds|$PWD/desktop/root/usr/share/backgrounds|" "$bin/box-wallpaper" > "$T/wallpaper"
-export XDG_STATE_HOME="$T/state"
+export XDG_STATE_HOME="$T/state" XDG_CONFIG_HOME="$T/plasma"
 expect_error env MODE=wallfail bash "$T/wallpaper"
 rm "$T/wall-settings"
 MODE=ok bash "$T/wallpaper"
 MODE=ok bash "$T/wallpaper"
-test "$(grep -c '/mountain-lake.png$' "$T/wall-settings")" = 1
+test "$(grep -c '/night-harbor.png$' "$T/wall-settings")" = 1
 MODE=ok bash "$T/wallpaper" --force
-test "$(grep -c '/mountain-lake.png$' "$T/wall-settings")" = 2
-unset XDG_STATE_HOME
+test "$(grep -c '/night-harbor.png$' "$T/wall-settings")" = 2
+# 原来的默认壁纸已从镜像里移除时换成新的，用户自己选的图片保留。
+mkdir -p "$XDG_CONFIG_HOME"
+echo 'Image=file:///config/Pictures/mine.png' > "$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"
+MODE=ok bash "$T/wallpaper"
+test "$(grep -c '/night-harbor.png$' "$T/wall-settings")" = 2
+echo 'Image=file:///usr/share/backgrounds/desktop/removed.png' > "$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"
+MODE=ok bash "$T/wallpaper"
+test "$(grep -c '/night-harbor.png$' "$T/wall-settings")" = 3
+unset XDG_STATE_HOME XDG_CONFIG_HOME
 rm "$T/bin/sleep"
 
 # 替代所有安装和更新命令。失败消息专门带一段敏感信息以验证不会透传。
