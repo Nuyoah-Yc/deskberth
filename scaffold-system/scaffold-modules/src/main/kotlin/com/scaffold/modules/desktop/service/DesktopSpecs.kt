@@ -65,7 +65,7 @@ private const val GATEWAY_MARK = 8228
 /**
  * 把数据库中的桌面配置换算成容器的创建参数：
  * 网关容器用 sing-box 的 TUN 接管全部流量，交给代理容器；代理容器用 mihomo 连接订阅里的节点，这是桌面上网的唯一途径。
- * 桌面容器共用网关的网络，自身没有任何额外能力。加入了虚拟网络的桌面另有一个容器负责连接，见 [network]。
+ * 桌面容器共用网关的网络，自身没有任何额外能力。加入了虚拟网络的桌面另有一个容器负责连接，同样共用网关的网络，见 [network]。
  * 与根目录 `compose.yaml` 的做法一致，区别是配置来自数据库，且不挂载宿主机上的配置文件。
  */
 @Component
@@ -162,32 +162,32 @@ class DesktopSpecs {
     )
 
     /**
-     * 连接虚拟网络的容器，只在桌面加入了网络时创建。它在桌面自己的 Docker 网络里，但不共用网关的网络：
-     * 隔离规则和代理设置都不用为它放宽，桌面里的程序也接触不到它的密钥。
+     * 连接虚拟网络的容器，只在桌面加入了网络时创建。它和桌面共用网关 [gatewayId] 的网络，所以桌面里多出一块网卡 zt0，
+     * 和网络里的设备直接互通，不需要转发。密钥在它自己的文件系统里，桌面里的程序读不到。
      */
-    fun network(instance: DesktopInstance, image: String): ContainerSpec {
+    fun network(instance: DesktopInstance, image: String, gatewayId: String): ContainerSpec {
         val identity = instance.networkIdentity.orEmpty()
         val spec = ContainerSpec(
             name = "deskberth-${instance.instanceKey}-network",
             image = image,
-            entrypoint = listOf("/bin/sh", "-ec", NETWORK_SCRIPT, "sh", "deskberth-${instance.instanceKey}-gateway"),
+            entrypoint = listOf("/bin/sh", "-ec", NETWORK_SCRIPT),
             labels = labels(instance, ROLE_NETWORK),
-            networkMode = networkName(instance),
+            networkMode = "container:$gatewayId",
             capAdd = listOf("NET_ADMIN"),
             devices = listOf("/dev/net/tun"),
-            // 已经加入网络，并且找到了要转发到的桌面
             health = HealthSpec(
-                listOf("CMD-SHELL", "test -s $FORWARD_FILE && zerotier-cli listnetworks | grep -q ' OK '"),
+                listOf("CMD-SHELL", "zerotier-cli listnetworks | grep -q ' OK '"),
                 Duration.ofSeconds(5), Duration.ofSeconds(3), 6, Duration.ofSeconds(60),
             ),
             files = listOf(
                 ContainerFile("$ZEROTIER_HOME/identity.secret", identity, 0b110_000_000),
                 ContainerFile("$ZEROTIER_HOME/identity.public", identity.substringBeforeLast(':')),
-                // 有这个文件就会自动加入；只接受分配的地址，不让网络改动路由和 DNS
+                // 有这个文件就会自动加入；只接受分配的地址，不让网络改动默认路由和 DNS
                 ContainerFile("$ZEROTIER_HOME/networks.d/${instance.networkId}.conf", ""),
                 ContainerFile("$ZEROTIER_HOME/networks.d/${instance.networkId}.local.conf", "allowManaged=1\nallowGlobal=0\nallowDefault=0\nallowDNS=0\n"),
                 ContainerFile("$ZEROTIER_HOME/devicemap", "${instance.networkId}=zt0\n"),
-                ContainerFile("$ZEROTIER_HOME/local.conf", """{"settings":{"portMappingEnabled":false,"softwareUpdate":"disable"}}"""),
+                // 固定两个端口，NETWORK_SCRIPT 据此认出它自己的连接
+                ContainerFile("$ZEROTIER_HOME/local.conf", """{"settings":{"primaryPort":9993,"secondaryPort":9994,"portMappingEnabled":false,"softwareUpdate":"disable"}}"""),
             ),
         )
         return spec.copy(labels = spec.labels + (LABEL_HASH to digest(spec.toString())))
@@ -370,41 +370,38 @@ class DesktopSpecs {
         private const val LAN = "lan"
         private const val DOCKER_DNS = "docker"
 
-        /** 当前转发到的桌面地址，健康检查据此判断。 */
-        private const val FORWARD_FILE = "/run/desktop-ip"
-
         /**
-         * 把虚拟网络（zt0）收到的连接转给桌面，参数是网关容器的名字。只转发这一个方向和它的回包：
-         * 桌面不能借它主动连接虚拟网络里的设备，设备也不能借它访问桌面以外的地方。
-         * 网关重启后地址可能会变，所以每隔几秒核对一次。
+         * 让桌面直接使用 zt0。网关的规则不用改，这里只为两种流量开路，其余照旧经过节点：
+         * 发往虚拟网络的，以及 ZeroTier 自己的连接（经过节点的话，设备之间无法直连）。
+         * 办法是打上网关自己用的标记 [GATEWAY_MARK]，并在 sing-box 的路由规则（9000 起）之前查主路由表。
+         * ZeroTier 的连接按端口和 root 用户辨认，桌面用户冒充不了；网络里的设备不能借道桌面访问别处。
+         * 停止时撤销，退出虚拟网络后不留下任何改动。
          */
         private val NETWORK_SCRIPT = """
-            target=${'$'}1
-            rm -f $FORWARD_FILE
             fw=iptables
-            ${'$'}fw -w -t nat -S >/dev/null 2>&1 || fw=iptables-legacy
-            [ "${'$'}(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || { echo "Docker 没有为容器开启 IP 转发" >&2; exit 1; }
-            ${'$'}fw -w -P FORWARD DROP
-            ${'$'}fw -w -A FORWARD -m conntrack --ctstate DNAT -j ACCEPT
-            ${'$'}fw -w -A INPUT -i zt0 -j DROP
-            ${'$'}fw -w -t nat -N DESKTOP
-            ${'$'}fw -w -t nat -A PREROUTING -i zt0 -j DESKTOP
-            ${'$'}fw -w -t nat -A POSTROUTING -o eth0 -m conntrack --ctstate DNAT -j MASQUERADE
-            follow() {
-              current=
-              while :; do
-                ip=${'$'}(getent ahostsv4 "${'$'}target" | awk 'NR == 1 { print ${'$'}1 }')
-                if [ -n "${'$'}ip" ] && [ "${'$'}ip" != "${'$'}current" ]; then
-                  if ${'$'}fw -w -t nat -F DESKTOP && ${'$'}fw -w -t nat -A DESKTOP -j DNAT --to-destination "${'$'}ip"; then
-                    current=${'$'}ip
-                    echo "${'$'}ip" > $FORWARD_FILE
-                  fi
-                fi
-                sleep 3
-              done
+            ${'$'}fw -w -t mangle -S >/dev/null 2>&1 || fw=iptables-legacy
+            undo() {
+              ${'$'}fw -w -t mangle -D OUTPUT -j VIRTUAL 2>/dev/null || :
+              ${'$'}fw -w -t mangle -F VIRTUAL 2>/dev/null || :
+              ${'$'}fw -w -t mangle -X VIRTUAL 2>/dev/null || :
+              ${'$'}fw -w -D FORWARD -i zt0 -j DROP 2>/dev/null || :
+              ${'$'}fw -w -D FORWARD -o zt0 -j DROP 2>/dev/null || :
+              ip rule del pref 8900 2>/dev/null || :
+              ip rule del pref 8901 2>/dev/null || :
             }
-            follow &
-            exec zerotier-one -U
+            undo
+            ${'$'}fw -w -t mangle -N VIRTUAL
+            ${'$'}fw -w -t mangle -A VIRTUAL -o zt0 -j MARK --set-mark $GATEWAY_MARK
+            ${'$'}fw -w -t mangle -A VIRTUAL -p udp -m multiport --sports 9993,9994 -m owner --uid-owner 0 -j MARK --set-mark $GATEWAY_MARK
+            ${'$'}fw -w -t mangle -A OUTPUT -j VIRTUAL
+            ${'$'}fw -w -I FORWARD -i zt0 -j DROP
+            ${'$'}fw -w -I FORWARD -o zt0 -j DROP
+            ip rule add pref 8900 lookup main suppress_prefixlength 0
+            ip rule add pref 8901 fwmark $GATEWAY_MARK lookup main
+            trap 'kill "${'$'}pid" 2>/dev/null; wait "${'$'}pid" 2>/dev/null; undo; exit 0' TERM INT
+            zerotier-one -U &
+            pid=${'$'}!
+            wait "${'$'}pid"
         """.trimIndent()
 
         /** 除 sing-box 自己（带标记）和网页访问的回包外，桌面不能绕过 TUN 直接访问宿主机或相邻网络。 */

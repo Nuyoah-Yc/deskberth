@@ -80,11 +80,11 @@ const networkOptions = computed<SelectOption[]>(() => {
 const networkHint = computed(() => {
   if (options.value && !options.value.networks) return '虚拟网络没有启用，或者暂时连不上，现在不能加入新的网络。原因见「虚拟网络」菜单'
   if (options.value && !options.value.networks?.length) return '还没有虚拟网络。在「虚拟网络」菜单里新建后，这里就可以选择'
-  if (!form.networkId) return '加入后，装了 ZeroTier 的设备在任何地方都能打开这台桌面'
+  if (!form.networkId) return '加入后，桌面会多一块虚拟网卡，和网络里的设备互相访问，在任何地方都能打开这台桌面'
   // 接入后还没重建过的桌面不在自己的网络里，重启时才会重建
   const effect = !editing.value ? '' : props.row?.composeProject ? '。这台桌面是接入的，重启后才会加入' : '。保存后立即生效，不用重启'
   const address = form.networkId === props.row?.networkId ? `这台桌面的地址是 ${props.row.networkIp}。` : ''
-  return `${address}网络里的设备在任何地方都能打开这台桌面，仍然要输入登录密码${effect}`
+  return `${address}桌面和网络里的设备可以互相访问，打开桌面仍然要输入登录密码${effect}`
 })
 const usersBefore = computed(() => (props.row?.users ?? []).map(user => user.userId))
 const usersChanged = computed(() => form.userIds.length !== usersBefore.value.length || usersBefore.value.some(id => !form.userIds.includes(id)))

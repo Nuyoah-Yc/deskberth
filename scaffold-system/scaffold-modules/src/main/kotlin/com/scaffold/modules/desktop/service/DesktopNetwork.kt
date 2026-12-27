@@ -3,7 +3,9 @@ package com.scaffold.modules.desktop.service
 import com.scaffold.framework.param.ParamReader
 import com.scaffold.modules.desktop.domain.DesktopContainers
 import com.scaffold.modules.desktop.domain.DesktopInstance
+import com.scaffold.modules.desktop.domain.networkDetached
 import com.scaffold.modules.desktop.engine.ContainerEngine
+import com.scaffold.modules.desktop.engine.ContainerSnapshot
 import com.scaffold.modules.desktop.engine.EngineException
 import com.scaffold.modules.network.service.ControllerException
 import com.scaffold.modules.network.service.VirtualNetworkService
@@ -17,8 +19,8 @@ const val PARAM_NETWORK_IMAGE = "desktop.image.network"
 const val DEFAULT_NETWORK_IMAGE = "zyclonite/zerotier:router-1.16.2"
 
 /**
- * 桌面加入虚拟网络。每台加入的桌面多一个容器，由它连接虚拟网络，再把收到的连接转给桌面，见 [DesktopSpecs.network]。
- * 桌面和网关不知道它的存在，所以加入、退出和更换网络都不用重启桌面。
+ * 桌面加入虚拟网络。每台加入的桌面多一个容器，由它给桌面加上一块虚拟网卡，见 [DesktopSpecs.network]。
+ * 网卡可以随时加上和去掉，所以加入、退出和更换网络都不用重启桌面。
  */
 @Component
 class DesktopNetwork(
@@ -73,26 +75,37 @@ class DesktopNetwork(
         if (containers.desktop?.running != true || !managed(containers)) return false
         val current = containers.network
         if (instance.networkId == null) return current != null
-        return current == null || !current.running || current.labels[LABEL_HASH] != specs.network(instance, image()).labels[LABEL_HASH]
+        val gateway = containers.gateway ?: return false
+        return current == null || !current.running || networkDetached(gateway, current) ||
+            current.labels[LABEL_HASH] != specs.network(instance, image(), gateway.id).labels[LABEL_HASH]
     }
 
     /** 让容器与配置一致：该有的创建并启动，不该有的删除。 */
     fun sync(instance: DesktopInstance, containers: DesktopContainers) {
         val current = containers.network
+        val gateway = containers.gateway
         // 接入后还没重建过的桌面不在自己的网络里，等重启后再加入
-        if (instance.networkId == null || !managed(containers)) {
-            current?.let { engine.remove(it.id) }
+        if (instance.networkId == null || gateway == null || !managed(containers)) {
+            current?.let(::remove)
             return
         }
         val image = image()
-        val spec = specs.network(instance, image)
+        val spec = specs.network(instance, image, gateway.id)
         if (current != null && current.labels[LABEL_HASH] == spec.labels[LABEL_HASH]) {
-            if (!current.running) engine.start(current.id)
+            // 网关重启后，它仍连着已经失效的旧网络
+            if (current.running && networkDetached(gateway, current)) engine.stop(current.id, STOP_TIMEOUT)
+            engine.start(current.id)
             return
         }
         pullIfMissing(image)
-        current?.let { engine.remove(it.id) }
+        current?.let(::remove)
         engine.start(engine.create(spec))
+    }
+
+    /** 先停止再删除：停止时它会撤销对桌面网络的改动。 */
+    private fun remove(container: ContainerSnapshot) {
+        if (container.running) engine.stop(container.id, STOP_TIMEOUT)
+        engine.remove(container.id)
     }
 
     private fun managed(containers: DesktopContainers) = containers.gateway?.labels?.get(LABEL_ROLE) == ROLE_GATEWAY
@@ -100,6 +113,7 @@ class DesktopNetwork(
     private companion object {
         val log = LoggerFactory.getLogger(DesktopNetwork::class.java)
         const val IDENTITY_FILE = "/tmp/identity.secret"
+        val STOP_TIMEOUT: Duration = Duration.ofSeconds(5)
 
         /** 设备 ID、类型、公钥、私钥。 */
         val IDENTITY = Regex("[0-9a-f]{10}:0:[0-9a-f]{128}:[0-9a-f]{128}")

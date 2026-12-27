@@ -54,10 +54,10 @@ data class DesktopContainers(
 /** [resolveStatus] 的结果；[reason] 说明为什么处于异常或等待状态。 */
 data class ResolvedStatus(val status: DesktopStatus, val reason: String? = null)
 
-/** 桌面加入网关的网络后，网关单独重启会让桌面仍连着已经失效的旧网络。 */
-fun networkDetached(gateway: ContainerSnapshot, desktop: ContainerSnapshot): Boolean =
-    gateway.running && desktop.running && gateway.startedAt != null && desktop.startedAt != null &&
-        gateway.startedAt.isAfter(desktop.startedAt)
+/** 容器 [member]（桌面、虚拟网络）加入网关的网络后，网关单独重启会让它仍连着已经失效的旧网络。 */
+fun networkDetached(gateway: ContainerSnapshot, member: ContainerSnapshot): Boolean =
+    gateway.running && member.running && gateway.startedAt != null && member.startedAt != null &&
+        gateway.startedAt.isAfter(member.startedAt)
 
 /** 不考虑正在执行的操作，仅由容器状态得出桌面状态。 */
 fun resolveStatus(containers: DesktopContainers): ResolvedStatus {

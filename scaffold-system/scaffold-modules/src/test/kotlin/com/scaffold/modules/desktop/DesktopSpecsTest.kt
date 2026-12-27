@@ -86,24 +86,27 @@ class DesktopSpecsTest {
             .doesNotContain(base).doesNotHaveDuplicates()
     }
 
-    /** 虚拟网络由单独的容器连接：桌面和网关的参数不变，加入和退出都不需要重启桌面。 */
+    /** 虚拟网络由单独的容器连接，给桌面加上一块网卡：桌面和网关的参数不变，加入和退出都不需要重启桌面。 */
     @Test
     fun virtualNetworkRunsInItsOwnContainer() {
         val joined = sampleInstance().apply { networkId = "8056c2e21c000001"; networkIp = "10.10.20.1"; networkIdentity = "a1b2c3d4e5:0:public:private" }
-        val spec = specs.network(joined, "zerotier:1")
+        val spec = specs.network(joined, "zerotier:1", "gateway-id")
 
         assertThat(specs.fingerprint(joined, "desktop:1", "gateway:1", "proxy:1")).isEqualTo(fingerprint { })
-        assertThat(spec.networkMode).isEqualTo("deskberth-0123456789ab")
+        assertThat(spec.networkMode).isEqualTo("container:gateway-id")
         assertThat(spec.mounts).isEmpty()
-        assertThat(spec.entrypoint!!.last()).isEqualTo(specs.gateway(joined, "gateway:1").name)
+        // 标记和网关的隔离规则用的是同一个，否则发往虚拟网络的包会被拦下
+        assertThat(spec.entrypoint!!.last()).contains("-o zt0 -j MARK --set-mark 8228")
+        assertThat(specs.gateway(joined, "gateway:1").files.last().content).contains("meta mark 8228 accept")
         assertThat(spec.entrypoint.toString() + spec.env + spec.labels).doesNotContain("private")
         val files = spec.files.associate { it.path.removePrefix("/var/lib/zerotier-one/") to it }
         assertThat(files.getValue("identity.secret").mode).isEqualTo(0b110_000_000)
         assertThat(files.getValue("identity.public").content).isEqualTo("a1b2c3d4e5:0:public")
         assertThat(files.getValue("networks.d/8056c2e21c000001.local.conf").content).contains("allowGlobal=0", "allowDefault=0", "allowDNS=0")
 
-        // 换网络或换镜像后摘要不同，据此重建
-        val hash = { instance: DesktopInstance, image: String -> specs.network(instance, image).labels["deskberth.desktop.hash"] }
+        // 换网络、换镜像或重建网关后摘要不同，据此重建
+        assertThat(specs.network(joined, "zerotier:1", "other-gateway").labels["deskberth.desktop.hash"]).isNotEqualTo(spec.labels["deskberth.desktop.hash"])
+        val hash = { instance: DesktopInstance, image: String -> specs.network(instance, image, "gateway-id").labels["deskberth.desktop.hash"] }
         assertThat(hash(joined, "zerotier:1")).isEqualTo(spec.labels["deskberth.desktop.hash"])
         assertThat(setOf(hash(joined, "zerotier:1"), hash(joined, "zerotier:2"), hash(joined.apply { networkId = "8056c2e21c000002" }, "zerotier:1"))).hasSize(3)
     }

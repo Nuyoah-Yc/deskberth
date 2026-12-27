@@ -197,6 +197,26 @@ class VirtualNetworkApiTest {
         assertThat(managed().filter { it.labels["deskberth.desktop.role"] != "network" }.map { it.id to it.startedAt }).containsExactlyInAnyOrderElementsOf(kept)
     }
 
+    /** 桌面重启后网关换了新的网络，虚拟网卡要跟着重新接上，否则桌面里看不到它。 */
+    @Test
+    fun networkCardFollowsTheGateway() {
+        val network = createNetwork("name" to "跟随网关")
+        val desktop = createDesktop("name" to "跟随网关", "networkId" to network, "start" to true)
+        await(desktop, "running")
+        fun gateway() = managed().single { it.labels["deskberth.desktop.role"] == "gateway" }
+        fun attached() = sidecar()?.let { it.running && it.networkMode == "container:${gateway().id}" && !it.startedAt!!.isBefore(gateway().startedAt) } == true
+        assertThat(attached()).isTrue()
+        val (first, started) = sidecar()!!.let { it.id to it.startedAt!! }
+
+        operate(desktop, "restart")
+        awaitUntil { runtime(desktop)["status"] == "running" && sidecar()!!.startedAt!!.isAfter(started) && attached() }
+        assertThat(sidecar()!!.id).describedAs("网关没有重建，沿用原来的容器").isEqualTo(first)
+
+        update(desktop, "memoryMb" to 4096)
+        operate(desktop, "restart")
+        awaitUntil { runtime(desktop)["status"] == "running" && sidecar().let { it != null && it.id != first } && attached() }
+    }
+
     /** 容器被误删后自动补上；停着的桌面不会因此被启动。 */
     @Test
     fun missingContainerIsRestored() {
