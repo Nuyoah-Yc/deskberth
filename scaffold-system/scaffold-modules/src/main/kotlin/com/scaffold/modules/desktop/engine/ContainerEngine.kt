@@ -137,6 +137,7 @@ interface ContainerEngine {
     /** 强制删除容器及其匿名卷；不存在时不报错。 */
     fun remove(id: String)
 
+    /** 创建桌面的网络，网段由 [NetworkSubnets] 选定；已存在时保持原样。 */
     fun ensureNetwork(name: String, labels: Map<String, String>)
 
     /** 删除网络；不存在时不报错。 */

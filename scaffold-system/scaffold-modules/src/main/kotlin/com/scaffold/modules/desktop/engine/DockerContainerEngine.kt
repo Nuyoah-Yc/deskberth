@@ -19,6 +19,7 @@ import com.github.dockerjava.api.model.HostConfig
 import com.github.dockerjava.api.model.LogConfig
 import com.github.dockerjava.api.model.Mount
 import com.github.dockerjava.api.model.MountType
+import com.github.dockerjava.api.model.Network
 import com.github.dockerjava.api.model.PullResponseItem
 import com.github.dockerjava.api.model.RestartPolicy
 import com.github.dockerjava.api.model.Statistics
@@ -27,6 +28,7 @@ import com.github.dockerjava.core.DefaultDockerClientConfig
 import com.github.dockerjava.core.DockerClientImpl
 import com.github.dockerjava.transport.DockerHttpClient
 import com.github.dockerjava.zerodep.ZerodepDockerHttpClient
+import com.scaffold.modules.network.domain.Subnet
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
@@ -52,6 +54,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * 通过 Docker Engine API 管理容器。默认连接本机引擎：Windows 用命名管道，其他系统用 /var/run/docker.sock；
@@ -67,6 +71,7 @@ class DockerContainerEngine(
     private val connection = lazy { connect() }
     private val client: DockerClient get() = connection.value.client
     private val json = ObjectMapper()
+    private val subnetLock = ReentrantLock()
 
     /** 同时读取多个容器的详情；限制并发，避免桌面多时挤占采样和操作的连接。 */
     private val inspectors = Executors.newFixedThreadPool(8, Thread.ofVirtual().name("desktop-inspect-", 0).factory())
@@ -307,8 +312,24 @@ class DockerContainerEngine(
         try {
             client.inspectNetworkCmd().withNetworkId(name).exec()
         } catch (_: NotFoundException) {
-            client.createNetworkCmd().withName(name).withDriver("bridge").withLabels(labels).exec()
+            // 同时启动多台桌面时逐个分配，免得都选中同一个网段再反复重试
+            subnetLock.withLock { NetworkSubnets.allocate(::usedSubnets) { createNetwork(name, labels, it) } }
         }
+    }
+
+    /** 本机全部 Docker 网络占用的 IPv4 网段，不只是桌面的。 */
+    private fun usedSubnets(): List<Subnet> =
+        client.listNetworksCmd().exec().flatMap { it.ipam?.config.orEmpty() }.mapNotNull { config -> config.subnet?.let(Subnet::parse) }
+
+    /** 用指定的网段创建网络；网段与其他网络重叠时返回 false，例如别的程序刚刚占用了它。 */
+    internal fun createNetwork(name: String, labels: Map<String, String>, subnet: Subnet): Boolean = try {
+        client.createNetworkCmd().withName(name).withDriver("bridge").withLabels(labels)
+            .withIpam(Network.Ipam().withConfig(Network.Ipam.Config().withSubnet(subnet.toString()))).exec()
+        true
+    } catch (ex: DockerException) {
+        if ("overlap" !in ex.message.orEmpty()) throw ex
+        log.info("网段 {} 已被占用，换一个再创建网络 {}", subnet, name)
+        false
     }
 
     override fun removeNetwork(name: String): Unit = call("删除网络") {
