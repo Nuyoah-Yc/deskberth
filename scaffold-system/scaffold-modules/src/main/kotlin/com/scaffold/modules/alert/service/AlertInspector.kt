@@ -7,6 +7,7 @@ import com.scaffold.modules.alert.domain.Inspection
 import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.DesktopStatus
 import com.scaffold.modules.desktop.domain.RuntimeView
+import com.scaffold.modules.desktop.engine.EngineException
 import com.scaffold.modules.desktop.mapper.DesktopMapper
 import com.scaffold.modules.desktop.service.DesktopMonitor
 import com.scaffold.modules.desktop.service.DesktopOperator
@@ -30,10 +31,11 @@ class AlertInspector(
     private val disks: DiskProbe,
 ) : DisposableBean {
 
-    private class Online(val at: Instant, val problem: String?)
+    private class Checked(val at: Instant, val problem: String?)
 
-    /** 每台桌面最近一次上网检测的结果。只在巡检线程里使用。 */
-    private val online = HashMap<Long, Online>()
+    /** 每台桌面最近一次上网检测和订阅检查的结果。只在巡检线程里使用。 */
+    private val online = HashMap<Long, Checked>()
+    private val subscriptions = HashMap<Long, Checked>()
     private val checks = Executors.newFixedThreadPool(4, Thread.ofVirtual().name("alert-network-", 0).factory())
 
     /** [open] 为正在告警的问题标识，磁盘空间据此留出余量，避免在阈值附近来回通知。 */
@@ -54,6 +56,8 @@ class AlertInspector(
         val running = ArrayList<DesktopInstance>()
         for (instance in instances) {
             val view = views[instance.id]
+            // 桌面停着时订阅的情况无从得知，不能当成已经处理好了
+            if (view?.status != DesktopStatus.RUNNING) unknown += Finding.keyOf(AlertKind.SUBSCRIPTION, instance.id)
             if (view == null || view.status in BUSY || monitor.operationOf(instance.id) != null) {
                 unknown += Finding.keyOf(AlertKind.DESKTOP, instance.id)
                 unknown += Finding.keyOf(AlertKind.OFFLINE, instance.id)
@@ -71,6 +75,7 @@ class AlertInspector(
             findings += Finding(AlertKind.ENTRY, "entry 服务", "管理后台的 entry 服务没有接通，${names(closed)}的网页打不开")
         }
         findings += offlineFindings(now, if (setting.checkNetwork) running else emptyList())
+        findings += subscriptionFindings(now, running, unknown)
         return Inspection(findings, unknown::contains)
     }
 
@@ -90,9 +95,26 @@ class AlertInspector(
         online.keys.retainAll(running.map { it.id }.toSet())
         val due = running.filter { instance -> online[instance.id]?.let { it.problem != null || !it.at.plus(NETWORK_INTERVAL).isAfter(now) } ?: true }
         val results = checks.invokeAll(due.map { Callable { operator.refreshNetwork(it) } })
-        due.zip(results).forEach { (instance, result) -> online[instance.id] = Online(now, result.get()) }
+        due.zip(results).forEach { (instance, result) -> online[instance.id] = Checked(now, result.get()) }
         return running.mapNotNull { instance ->
             online[instance.id]?.problem?.let { Finding(AlertKind.OFFLINE, instance.instanceName, it, instance.id.toString(), instance.id) }
+        }
+    }
+
+    /** 订阅快到期、流量快用完，或者一直没能更新。这时多半还能上网，所以与上面的检测分开。只读取代理里已有的信息，不访问外网。 */
+    private fun subscriptionFindings(now: Instant, running: List<DesktopInstance>, unknown: MutableSet<String>): List<Finding> {
+        subscriptions.keys.retainAll(running.map { it.id }.toSet())
+        for (instance in running) {
+            if (subscriptions[instance.id]?.at?.plus(NETWORK_INTERVAL)?.isAfter(now) == true) continue
+            try {
+                subscriptions[instance.id] = Checked(now, operator.subscriptionAttention(instance))
+            } catch (ex: EngineException) {
+                log.debug("没能读取「{}」的订阅：{}", instance.instanceName, ex.message)
+                if (instance.id !in subscriptions) unknown += Finding.keyOf(AlertKind.SUBSCRIPTION, instance.id)
+            }
+        }
+        return running.mapNotNull { instance ->
+            subscriptions[instance.id]?.problem?.let { Finding(AlertKind.SUBSCRIPTION, instance.instanceName, it, instance.id.toString(), instance.id) }
         }
     }
 
@@ -119,7 +141,7 @@ class AlertInspector(
 
     private companion object {
         val log = LoggerFactory.getLogger(AlertInspector::class.java)
-        val ABOUT_DESKTOPS = setOf(AlertKind.DESKTOP, AlertKind.OFFLINE, AlertKind.ENTRY)
+        val ABOUT_DESKTOPS = setOf(AlertKind.DESKTOP, AlertKind.OFFLINE, AlertKind.SUBSCRIPTION, AlertKind.ENTRY)
         val BUSY = setOf(DesktopStatus.STOPPING, DesktopStatus.REMOVING, DesktopStatus.BACKING_UP, DesktopStatus.RESTORING, DesktopStatus.UNKNOWN)
         val SLOW_START: Duration = Duration.ofMinutes(10)
         val NETWORK_INTERVAL: Duration = Duration.ofMinutes(5)

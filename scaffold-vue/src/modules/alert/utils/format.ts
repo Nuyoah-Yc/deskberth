@@ -3,6 +3,7 @@ import type { AlertChannel, AlertKind, AlertRow } from '../api.ts'
 export const KINDS: Record<AlertKind, string> = {
   desktop: '桌面异常',
   offline: '桌面无法上网',
+  subscription: '订阅需要处理',
   entry: '桌面网页打不开',
   disk: '磁盘空间不足',
   engine: 'Docker 连不上',

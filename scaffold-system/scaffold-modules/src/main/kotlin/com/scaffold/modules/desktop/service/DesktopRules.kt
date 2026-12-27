@@ -8,7 +8,6 @@ import com.scaffold.common.util.trimToNull
 import com.scaffold.modules.desktop.domain.DesktopHardware
 import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.DesktopWriteRequest
-import com.scaffold.modules.desktop.domain.ProxyType
 import com.scaffold.modules.desktop.engine.isVolumeName
 import com.scaffold.modules.desktop.mapper.HARDWARE_PREFIX
 import java.security.SecureRandom
@@ -26,7 +25,6 @@ object DesktopRules {
     private val ZONE = Regex("[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*")
     private val LOGIN_USER = Regex("[A-Za-z0-9._-]{1,32}")
     private val LOGIN_PASSWORD = Regex("[A-Za-z0-9._~-]{16,128}")
-    private val PROXY_HOST = Regex("[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
     private val SUBSCRIPTION_URL = Regex("https://[A-Za-z0-9.-]+(:\\d{1,5})?([/?#][^\\s\\p{Cntrl}\\\\]*)?")
     private val ORIGIN = Regex("https?://[A-Za-z0-9.-]+(:\\d{1,5})?")
 
@@ -61,15 +59,9 @@ object DesktopRules {
         request.scale?.let { row.scale = it }
         request.memoryMb?.let { row.memoryMb = it }
         request.cpuLimit?.let { row.cpuLimit = it.takeIf { value -> value.signum() != 0 } }
-        request.lanAccess?.let { row.lanAccess = it }
         request.allowedOrigins?.let { row.allowedOrigins = trimToNull(it)?.split(",")?.joinToString(",") { origin -> origin.trim().trimEnd('/') } }
         trimToNull(request.loginUser)?.let { row.loginUser = it }
         trimToNull(request.loginPassword)?.let { row.loginPassword = it }
-        request.proxyType?.let { row.proxyType = it }
-        request.proxyHost?.let { row.proxyHost = normalizeProxyHost(it) }
-        request.proxyPort?.let { row.proxyPort = it }
-        request.proxyUsername?.let { row.proxyUsername = trimToNull(it) }
-        request.proxyPassword?.let { row.proxyPassword = it.takeIf { value -> value.isNotEmpty() } }
         trimToNull(request.subscriptionUrl)?.let { url ->
             // 换了订阅，原来的节点多半不存在了
             if (url != row.subscriptionUrl) row.proxyNode = null
@@ -129,10 +121,6 @@ object DesktopRules {
         )
     }
 
-    /** 容器里的 127.0.0.1 是容器自己；用户填本机地址时换成宿主机的别名。 */
-    fun normalizeProxyHost(value: String): String? =
-        trimToNull(value)?.let { if (it.lowercase() in setOf("localhost", "127.0.0.1", "::1")) "host.docker.internal" else it }
-
     /** 统一成正斜杠、不带结尾斜杠；Docker Desktop 返回的虚拟机内路径还原成 Windows 路径。 */
     fun normalizeSource(value: String): String {
         val path = value.trim().trim('"').replace('\\', '/')
@@ -141,7 +129,8 @@ object DesktopRules {
         return if (restored.length > 3) restored.trimEnd('/') else restored
     }
 
-    fun validate(row: DesktopInstance) {
+    /** [adopting] 为 true 时不要求订阅链接：接入的桌面先保持原样，改配置或重启之前再填写。 */
+    fun validate(row: DesktopInstance, adopting: Boolean = false) {
         row.hardwareKey?.let { require(HARDWARE_KEY.matches(it)) { "硬件配置标识限 1 到 64 位英文字母、数字、下划线或短横线，首位须为字母或数字" } }
         require(row.instanceName.isNotEmpty()) { "桌面名称不能为空" }
         require(row.instanceName.length <= 50) { "桌面名称不能超过 50 个字符" }
@@ -155,21 +144,10 @@ object DesktopRules {
         row.allowedOrigins?.takeIf { it.isNotEmpty() }?.split(",")?.forEach { require(ORIGIN.matches(it)) { "网页来源格式不正确：$it" } }
         require(LOGIN_USER.matches(row.loginUser)) { "登录账号只能使用英文字母、数字和 . _ -，最多 32 位" }
         require(LOGIN_PASSWORD.matches(row.loginPassword)) { "登录密码为 16 到 128 位，只能使用英文字母、数字和 . _ ~ -" }
-        validateProxy(row)
+        if (!adopting) requireSubscriptionUrl(row.subscriptionUrl)
+        // 节点名来自订阅，可以含有表情和空格，只排除不可能是名字的内容
+        row.proxyNode?.let { node -> require(node.length <= 255 && node.none { it.isISOControl() }) { "节点名称格式不正确" } }
         require(isVolumeName(row.dataVolume)) { "数据卷名称格式不正确：${row.dataVolume}" }
-    }
-
-    private fun validateProxy(row: DesktopInstance) {
-        require(row.proxyType in ProxyType.ALL) { "不支持的代理类型：${row.proxyType}" }
-        if (row.proxyType == ProxyType.DIRECT) return
-        if (row.subscribed) {
-            requireSubscriptionUrl(row.subscriptionUrl)
-            // 节点名来自订阅，可以含有表情和空格，只排除不可能是名字的内容
-            row.proxyNode?.let { node -> require(node.length <= 255 && node.none { it.isISOControl() }) { "节点名称格式不正确" } }
-            return
-        }
-        require(PROXY_HOST.matches(row.proxyHost.orEmpty())) { "代理地址格式不正确" }
-        require(row.proxyPort in 1..65_535) { "代理端口要在 1 到 65535 之间" }
     }
 
     /** 不在提示里重复链接：它相当于订阅的密码，而提示会写入操作日志。 */

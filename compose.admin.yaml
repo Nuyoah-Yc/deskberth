@@ -9,8 +9,8 @@
 # 桌面容器由后端直接创建，不属于本编排：停止或更新管理后台不影响正在运行的桌面。
 # 虚拟网络（ZeroTier）默认不启动，要用时运行一次：docker compose -f compose.admin.yaml up -d --wait zerotier
 # 它只向外连接，不占用宿主机端口，也不影响宿主机上已经安装的 ZeroTier。
-# 对外只有两个端口：管理后台的网页（5173），以及全部桌面共用的入口（HTTPS 5443）。
-# 两者不能合并成一个：同一个端口下的网页能互相读取数据，桌面里的程序就可能拿到后台的登录凭证。
+# 对外只有一个端口 5173，由 entry 监听：http:// 是网站，https:// 是桌面，能打开网站的设备就能打开桌面。
+# 两者用不同的协议，浏览器才会把它们当成不同的网站，桌面里的程序拿不到后台的登录凭证，见 entry/nginx.conf。
 
 name: deskberth-admin
 
@@ -88,8 +88,7 @@ services:
       DESKTOP_BACKUP_DIR: /backups
       # 桌面入口：按标签找到 entry 容器，端口用来生成打开桌面的地址
       DESKTOP_ENTRY: ${COMPOSE_PROJECT_NAME}
-      DESKTOP_ENTRY_PORT: ${ADMIN_DESKTOP_PORT:-5443}
-      DESKTOP_ENTRY_LOCAL_PORT: ${ADMIN_DESKTOP_LOCAL_PORT:-5444}
+      DESKTOP_ENTRY_PORT: ${ADMIN_PORT:-5173}
       # 虚拟网络服务的接口，以及它首次启动时生成的访问令牌
       ZEROTIER_URL: http://zerotier:9993
       ZEROTIER_TOKEN_FILE: /zerotier/authtoken.secret
@@ -137,9 +136,10 @@ services:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
         HTTP_PROXY: ${BUILD_PROXY:-}
         HTTPS_PROXY: ${BUILD_PROXY:-}
-    ports:
-      # 监听全部网卡。能登录的人可以控制 Docker，请使用强密码；只想本机访问时设置 ADMIN_BIND=127.0.0.1
-      - "${ADMIN_BIND:-0.0.0.0}:${ADMIN_PORT:-5173}:80"
+    # 不对外开放端口，由 entry 转发
+    networks:
+      - default
+      - entry
     depends_on:
       backend:
         condition: service_healthy
@@ -152,7 +152,7 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # 全部桌面共用的网页入口，按路径 /<桌面标识>/ 转发。单独一个服务，更新前后端时打开着的桌面不会断开。
+  # 网站和全部桌面共用的入口，桌面按路径 /<桌面标识>/ 转发。单独一个服务，更新前后端时打开着的桌面不会断开。
   entry:
     image: deskberth-admin-entry:1
     logging: *logging
@@ -164,17 +164,15 @@ services:
     labels:
       deskberth.entry: ${COMPOSE_PROJECT_NAME}
     ports:
-      # 局域网设备用 HTTPS 打开「局域网」桌面；「仅本机」桌面在这个端口上打不开
-      - "0.0.0.0:${ADMIN_DESKTOP_PORT:-5443}:8443"
-      # 本机打开桌面用，浏览器不会提示证书问题；不要改成监听其他地址
-      - "127.0.0.1:${ADMIN_DESKTOP_LOCAL_PORT:-5444}:8080"
+      # 监听全部网卡。能登录的人可以控制 Docker，请使用强密码；只想本机访问时设置 ADMIN_BIND=127.0.0.1，桌面也一样
+      - "${ADMIN_BIND:-0.0.0.0}:${ADMIN_PORT:-5173}:80"
     volumes:
       - entry-certs:/certs
-    # 不加入默认网络，入口接触不到数据库和后端
+    # 不加入默认网络，入口接触不到数据库和后端，只能连到 frontend
     networks:
       - entry
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/health"]
+      test: ["CMD", "wget", "-q", "--spider", "--header", "Host: desktop.localhost", "http://127.0.0.1/health"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -215,6 +213,7 @@ services:
 networks:
   # 只有后端和虚拟网络服务，后者接触不到数据库
   zerotier:
+  # 只有入口和 frontend
   entry:
     # Docker 按名称顺序选择默认出口，这个名字要排在桌面网络 deskberth-* 前面，新增桌面时入口的出口才不会切换
     name: berth-entry-${COMPOSE_PROJECT_NAME}

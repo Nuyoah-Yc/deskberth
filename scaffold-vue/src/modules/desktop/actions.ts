@@ -50,8 +50,9 @@ export async function operateAll(rows: DesktopRow[], action: DesktopAction) {
   else pushToast(`已提交 ${rows.length} 台桌面的${ACTION_TEXT[action]}`)
 }
 
-const LOCAL_ONLY = '这台桌面目前只能在它所在的电脑上打开。请在编辑中把「谁可以打开」设为局域网，保存并重启桌面'
-export const MY_LOCAL_ONLY = '这台桌面目前只能在它所在的电脑上打开，请联系管理员开放局域网访问'
+/** 只有接入后还没有重建过的桌面会这样，它们仍用自己原来的端口 */
+const LOCAL_ONLY = '这台桌面还在用接入前的地址，只能在它所在的电脑上打开。填写订阅并重启后，就能从这里打开'
+export const MY_LOCAL_ONLY = '这台桌面目前只能在它所在的电脑上打开，请联系管理员重启它'
 
 export const openDesktop = (row: DesktopRow, runtime: RuntimeView | null) =>
   launch(runtime?.endpoint ? here(runtime.endpoint) : null, () => desktopApi.connection(row.id), LOCAL_ONLY)

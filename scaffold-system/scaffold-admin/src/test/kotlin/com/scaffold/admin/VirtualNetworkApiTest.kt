@@ -133,7 +133,7 @@ class VirtualNetworkApiTest {
         val key = row(desktop)["instanceKey"]
         assertThat(runtime(desktop)["network"])
             .isEqualTo(mapOf("id" to network, "ip" to "10.66.7.2", "port" to 3001, "path" to "/$key/", "state" to "connected"))
-        assertThat(roles()).containsExactlyInAnyOrder("gateway", "desktop", "network")
+        assertThat(roles()).containsExactlyInAnyOrder("gateway", "desktop", "proxy", "network")
         assertThat(runtime(desktop)["pendingRestart"]).isEqualTo(false)
 
         val member = devices(network).first()
@@ -167,7 +167,7 @@ class VirtualNetworkApiTest {
         val desktop = createDesktop("name" to "切换", "start" to true)
         await(desktop, "running")
         assertThat(runtime(desktop)["network"]).isNull()
-        assertThat(roles()).containsExactlyInAnyOrder("gateway", "desktop")
+        assertThat(roles()).containsExactlyInAnyOrder("gateway", "desktop", "proxy")
         val kept = managed().map { it.id to it.startedAt }
 
         assertThat(update(desktop, "networkId" to first)).isFalse()
@@ -238,7 +238,7 @@ class VirtualNetworkApiTest {
     fun subscriptionAndVirtualNetworkWorkTogether() {
         val network = createNetwork("name" to "加上订阅")
         val desktop = createDesktop(
-            "name" to "加上订阅", "networkId" to network, "proxyType" to "subscription", "subscriptionUrl" to "https://sub.example.com/a", "proxyNode" to "日本 02", "start" to true,
+            "name" to "加上订阅", "networkId" to network, "proxyNode" to "日本 02", "start" to true,
         )
         await(desktop, "running")
         assertThat(roles()).containsExactlyInAnyOrder("gateway", "desktop", "proxy", "network")
@@ -268,7 +268,7 @@ class VirtualNetworkApiTest {
             assertThat(networks()).isEmpty()
             assertThat(options()["networks"]).isNull()
             assertThat((options()["defaults"] as Map<*, *>)["networkId"]).isNull()
-            rejected(HttpMethod.POST, "/api/desktop/instances", mapOf("name" to "加不进", "networkId" to network), "zerotier")
+            rejected(HttpMethod.POST, "/api/desktop/instances", mapOf("name" to "加不进", "subscriptionUrl" to "https://sub.example.com/a", "networkId" to network), "zerotier")
             assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM desktop_instance", Int::class.java)).isEqualTo(1)
 
             createDesktop("name" to "不加入")
@@ -392,7 +392,7 @@ class VirtualNetworkApiTest {
     private fun save(network: String, id: String, vararg fields: Pair<String, Any?>) = ok(HttpMethod.PUT, device(network, id), mapOf(*fields))
 
     private fun options(headers: HttpHeaders = admin): JsonMap = dataOf(restTemplate.getJson("/api/desktop/instances/options", headers).body)
-    private fun createDesktop(vararg fields: Pair<String, Any?>): Long = idOf(ok(HttpMethod.POST, "/api/desktop/instances", mapOf(*fields)))
+    private fun createDesktop(vararg fields: Pair<String, Any?>): Long = idOf(ok(HttpMethod.POST, "/api/desktop/instances", mapOf("subscriptionUrl" to "https://sub.example.com/a") + fields))
     private fun update(id: Long, vararg fields: Pair<String, Any?>): Boolean = dataOf(ok(HttpMethod.PUT, "/api/desktop/instances/$id", mapOf(*fields)))["restartRequired"] as Boolean
     private fun operate(id: Long, action: String) = ok(HttpMethod.POST, "/api/desktop/instances/$id/$action", emptyMap<String, Any>())
     private fun row(id: Long): JsonMap = rowsOf(dataOf(ok(HttpMethod.GET, "/api/desktop/instances?pageSize=100"))).single { (it["id"] as Number).toLong() == id }

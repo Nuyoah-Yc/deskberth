@@ -12,6 +12,7 @@ const facts = computed(() => subscriptionFacts(props.view))
 <template>
   <div class="desk-sub">
     <p v-if="view.problem" class="desk-note is-danger"><Icon name="alert" :size="14" /><span>{{ view.problem }}</span></p>
+    <p v-if="view.notice" class="desk-note is-warn"><Icon name="alert" :size="14" /><span>{{ view.notice }}</span></p>
     <dl><div v-for="item in facts" :key="item.label"><dt>{{ item.label }}</dt><dd class="tnum">{{ item.value }}</dd></div></dl>
   </div>
 </template>

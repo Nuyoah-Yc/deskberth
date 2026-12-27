@@ -1,8 +1,10 @@
 root /usr/share/nginx/html;
+# 只返回路径，不带容器里的端口号，浏览器按自己访问的端口补全
+absolute_redirect off;
 
 location ~ "^/(?<key>[0-9a-f]{12})/" {
     # 地址里有变量时，nginx 原样转发请求路径；桌面按同样的前缀提供网页
-    proxy_pass http://deskberth-$key-$scope:3000;
+    proxy_pass http://deskberth-$key-gateway:3000;
     proxy_http_version 1.1;
     # 保留浏览器的 Host（含端口），桌面据此核对 WebSocket 是否来自同一个地址
     proxy_set_header Host $http_host;

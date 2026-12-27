@@ -3,7 +3,7 @@ package com.scaffold.modules.desktop
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.scaffold.modules.desktop.domain.DesktopInstance
-import com.scaffold.modules.desktop.domain.ProxyType
+import com.scaffold.modules.desktop.service.DESKTOP_LOCAL_HOST
 import com.scaffold.modules.desktop.service.DesktopSpecs
 import com.scaffold.modules.desktop.service.MIHOMO_CONFIG_PATH
 import com.scaffold.modules.desktop.service.SUBSCRIPTION_PATH
@@ -19,27 +19,17 @@ class DesktopSpecsTest {
     private val mapper = jacksonObjectMapper()
     private val specs = DesktopSpecs()
 
-    @Test
-    fun onlyLanDesktopsCanBeFoundByTheLanEntry() {
-        val local = specs.gateway(sampleInstance(), "gateway:1")
-        val lan = specs.gateway(sampleInstance().apply { lanAccess = true }, "gateway:1")
-
-        assertThat(local.aliases).isEmpty()
-        assertThat(local.labels).containsEntry("deskberth.desktop.scope", "local")
-        assertThat(lan.aliases).containsExactly("deskberth-0123456789ab-lan")
-        assertThat(lan.labels).containsEntry("deskberth.desktop.scope", "lan")
-        assertThat(lan.networkMode).isEqualTo(local.networkMode).isEqualTo("deskberth-0123456789ab")
-    }
-
     /** 入口的配置按名称查找桌面，两边的写法必须一致。 */
     @Test
     fun entryConfigurationMatchesTheContainerNames() {
         val project = Path.of("../../entry")
         assumeTrue(Files.exists(project), "单独检出后端时没有入口的配置")
 
-        assertThat(Files.readString(project.resolve("desktop.inc"))).contains("proxy_pass http://deskberth-\$key-\$scope:3000;")
-        assertThat(Files.readString(project.resolve("nginx.conf"))).contains("set \$scope lan;", "set \$scope gateway;")
-        assertThat(specs.gateway(sampleInstance(), "gateway:1").name).isEqualTo("deskberth-0123456789ab-gateway")
+        assertThat(Files.readString(project.resolve("desktop.inc"))).contains("proxy_pass http://deskberth-\$key-gateway:3000;")
+        assertThat(Files.readString(project.resolve("nginx.conf"))).contains("server_name $DESKTOP_LOCAL_HOST;")
+        val gateway = specs.gateway(sampleInstance(), "gateway:1")
+        assertThat(gateway.name).isEqualTo("deskberth-0123456789ab-gateway")
+        assertThat(gateway.networkMode).isEqualTo("deskberth-0123456789ab")
     }
 
     @Test
@@ -72,27 +62,8 @@ class DesktopSpecsTest {
 
         assertThat(isolated.files.map { it.path }).containsExactly("/etc/sing-box/config.json", "/etc/sing-box/guard.nft")
         assertThat(isolated.entrypoint!!.last()).contains("nft -f /etc/sing-box/guard.nft; exec sing-box")
-        assertThat(config(sampleInstance()).at("/route/rules").toString()).contains("ip_is_private")
         assertThat(open.files.map { it.path }).containsExactly("/etc/sing-box/config.json")
         assertThat(open.entrypoint!!.last()).doesNotContain("nft")
-        assertThat(config(sampleInstance().apply { hostAccess = true }).at("/route/rules").toString()).doesNotContain("ip_is_private")
-    }
-
-    @Test
-    fun upstreamProxyIsWrittenFromTheDatabase() {
-        val socks = config(sampleInstance().apply { proxyUsername = "u"; proxyPassword = "p\"quoted" }).at("/outbounds/0")
-        assertThat(socks["type"].asText()).isEqualTo("socks")
-        assertThat(socks["server"].asText()).isEqualTo("host.docker.internal")
-        assertThat(socks["server_port"].asInt()).isEqualTo(7890)
-        assertThat(socks["password"].asText()).isEqualTo("p\"quoted")
-
-        val http = config(sampleInstance().apply { proxyType = ProxyType.HTTP }).at("/outbounds/0")
-        assertThat(http["type"].asText()).isEqualTo("http")
-        assertThat(http.has("version")).isFalse()
-
-        val direct = config(sampleInstance().apply { proxyType = ProxyType.DIRECT })
-        assertThat(direct.at("/outbounds/0/type").asText()).isEqualTo("direct")
-        assertThat(direct.at("/dns/servers/0").has("detour")).isFalse()
     }
 
     @Test
@@ -110,7 +81,7 @@ class DesktopSpecsTest {
         val base = fingerprint { }
 
         assertThat(fingerprint { remark = "改备注"; instanceName = "改名" }).isEqualTo(base)
-        val changes = listOf<DesktopInstance.() -> Unit>({ memoryMb = 8192 }, { lanAccess = true }, { proxyPort = 1080 }, { loginPassword = "another-password-01" }, { hostAccess = true })
+        val changes = listOf<DesktopInstance.() -> Unit>({ memoryMb = 8192 }, { loginPassword = "another-password-01" }, { hostAccess = true })
         assertThat(changes.map { fingerprint(change = it) } + fingerprint(gateway = "gateway:2") { } + fingerprint(desktop = "desktop:2") { })
             .doesNotContain(base).doesNotHaveDuplicates()
     }
@@ -137,20 +108,31 @@ class DesktopSpecsTest {
         assertThat(setOf(hash(joined, "zerotier:1"), hash(joined, "zerotier:2"), hash(joined.apply { networkId = "8056c2e21c000002" }, "zerotier:1"))).hasSize(3)
     }
 
-    /** 换节点立即生效，不用重建容器；没有使用订阅的桌面不受代理镜像和残留的订阅影响。 */
+    /** 换节点立即生效，不用重建容器。 */
     @Test
     fun onlyTheSubscriptionItselfAffectsTheFingerprint() {
-        val base = fingerprint(change = subscribed)
+        val base = fingerprint { }
 
-        assertThat(fingerprint { subscribed(); proxyNode = "香港 01" }).isEqualTo(base)
-        assertThat(listOf(fingerprint { subscribed(); subscriptionUrl = "https://sub.example.com/other" }, fingerprint(proxy = "proxy:2", change = subscribed), fingerprint { }))
+        assertThat(fingerprint { proxyNode = "香港 01" }).isEqualTo(base)
+        assertThat(listOf(fingerprint { subscriptionUrl = "https://sub.example.com/other" }, fingerprint(proxy = "proxy:2") { }, fingerprint { subscriptionUrl = null }))
             .doesNotContain(base).doesNotHaveDuplicates()
-        assertThat(fingerprint(proxy = "proxy:2") { subscriptionUrl = "https://sub.example.com/kept" }).isEqualTo(fingerprint { })
+    }
+
+    /** 摘要变了，升级后所有桌面都会提示需要重启。确实要改容器的配置时，连同这里的值一起更新，并在说明里提醒用户。 */
+    @Test
+    fun upgradingDoesNotAskForARestart() {
+        fun digest(host: Boolean) = DesktopInstance().apply {
+            instanceKey = "0123456789ab"; hostname = "maya-desktop"; timezone = "Asia/Shanghai"; memoryMb = 6144; loginPassword = "abcdefghijklmnopqrstuvwx"
+            dataVolume = "desktop_data_0123456789ab"; subscriptionUrl = "https://sub.example.com/link?token=1"; hostAccess = host
+        }.let { specs.fingerprint(it, "desktop:1", "gateway:1", "proxy:1") }
+
+        assertThat(digest(host = false)).isEqualTo("30d623e111c1d9593a5cbe069bb2c1eb155d185f31d58829909373723993dbbd")
+        assertThat(digest(host = true)).isEqualTo("904e0f67da3a6582d38356f5f94f66d090ebf3bfc5e3fc03f5e5235934e639e2")
     }
 
     @Test
     fun subscriptionRunsInItsOwnUnprivilegedContainer() {
-        val spec = specs.proxy(sampleInstance().apply(subscribed), "proxy:1")
+        val spec = specs.proxy(sampleInstance(), "proxy:1")
 
         assertThat(spec.name).isEqualTo("deskberth-0123456789ab-proxy")
         assertThat(spec.networkMode).isEqualTo("deskberth-0123456789ab")
@@ -160,9 +142,8 @@ class DesktopSpecsTest {
         assertThat(spec.mounts).isEmpty()
         assertThat(spec.env.toString() + spec.labels).doesNotContain("secret-token")
 
-        // 网关上的标记说明它离不开代理容器；没有使用订阅的网关和升级前相同
-        assertThat(specs.gateway(sampleInstance().apply(subscribed), "gateway:1").labels).containsEntry("deskberth.desktop.subscribed", "true")
-        assertThat(specs.gateway(sampleInstance(), "gateway:1").labels).doesNotContainKey("deskberth.desktop.subscribed")
+        // 网关上的标记说明它离不开代理容器
+        assertThat(specs.gateway(sampleInstance(), "gateway:1").labels).containsEntry("deskberth.desktop.subscribed", "true")
 
         // 试读用的容器不属于任何桌面，也不提供代理
         val probe = specs.probe("https://sub.example.com/link?token=secret-token", "proxy:1")
@@ -184,6 +165,8 @@ class DesktopSpecsTest {
         assertThat(config["rules"].map { it.asText() }).containsExactly("MATCH,DESKBERTH")
         assertThat(config["external-controller"].asText()).isEqualTo("127.0.0.1:9090")
         assertThat(config["log-level"].asText()).isEqualTo("silent")
+        // 重建容器时据此判断是不是同一份订阅
+        assertThat(specs.linkOf(config.toString())).isEqualTo("https://sub.example.com/link?token=secret-token")
     }
 
     /** mihomo 只有自己的 DNS 会看 hosts，所以有对照表时，节点的域名都要经过它查询。 */
@@ -204,8 +187,8 @@ class DesktopSpecsTest {
     }
 
     @Test
-    fun subscribedDesktopsConnectThroughTheirProxyContainer() {
-        val isolated = config(sampleInstance().apply(subscribed))
+    fun desktopsConnectOnlyThroughTheirProxyContainer() {
+        val isolated = config(sampleInstance())
         assertThat(isolated["outbounds"]).hasSize(1)
         assertThat(isolated.at("/outbounds/0/type").asText()).isEqualTo("socks")
         assertThat(isolated.at("/outbounds/0/server").asText()).isEqualTo("deskberth-0123456789ab-proxy")
@@ -214,7 +197,7 @@ class DesktopSpecsTest {
         assertThat(isolated.toString()).doesNotContain("sub.example.com")
 
         // 节点在公网上，访问局域网要由网关直接连接
-        val open = config(sampleInstance().apply { subscribed(); hostAccess = true })
+        val open = config(sampleInstance().apply { hostAccess = true })
         assertThat(open["outbounds"].map { it["tag"].asText() }).containsExactly("upstream-proxy", "lan")
         assertThat(open.at("/route/rules").toString()).contains("""{"ip_is_private":true,"outbound":"lan"}""")
         assertThat(open.at("/route/final").asText()).isEqualTo("upstream-proxy")
@@ -227,11 +210,6 @@ class DesktopSpecsTest {
         assumeTrue(Files.exists(project), "单独检出后端时没有项目根目录的配置")
 
         assertThat(mapper.readTree(javaClass.getResource("/desktop/chromium-seccomp.json"))).isEqualTo(mapper.readTree(project.toFile()))
-    }
-
-    private val subscribed: DesktopInstance.() -> Unit = {
-        proxyType = ProxyType.SUBSCRIPTION
-        subscriptionUrl = "https://sub.example.com/link?token=secret-token"
     }
 
     private fun fingerprint(desktop: String = "desktop:1", gateway: String = "gateway:1", proxy: String = "proxy:1", change: DesktopInstance.() -> Unit) =

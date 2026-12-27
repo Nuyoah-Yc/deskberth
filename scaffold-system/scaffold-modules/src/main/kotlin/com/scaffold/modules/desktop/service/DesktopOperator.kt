@@ -7,7 +7,6 @@ import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.DesktopStatus
 import com.scaffold.modules.desktop.domain.NetworkCheck
 import com.scaffold.modules.desktop.domain.OperationKind
-import com.scaffold.modules.desktop.domain.ProxyType
 import com.scaffold.modules.desktop.domain.RemoveScope
 import com.scaffold.modules.desktop.domain.networkDetached
 import com.scaffold.modules.desktop.domain.resolveStatus
@@ -54,6 +53,9 @@ class DesktopOperator(
 
     /** 选定的节点用不了而断网的桌面。只在自动恢复的线程里使用。 */
     private val blocked = HashSet<Long>()
+
+    /** 正在核对订阅有没有更新的桌面。 */
+    private val updating: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     /** 操作被后来的停止或删除打断。 */
     private class CancelledException : RuntimeException()
@@ -148,7 +150,8 @@ class DesktopOperator(
     /** 关闭正在运行的桌面，返回原来是否在运行；网关不用停。 */
     private fun shutDown(operation: DesktopOperation, instance: DesktopInstance): Boolean {
         val desktop = monitor.containersOf(instance).desktop?.takeIf { it.running } ?: return false
-        // 备份或恢复后还要启动。镜像或引用的参数已无效时，先让用户修复，桌面保持运行。
+        // 备份或恢复后还要启动。订阅没有填写，或者镜像、引用的参数已无效时，先让用户修复，桌面保持运行。
+        requireSubscription(instance)
         monitor.requireDesktopImage(instance)
         DesktopRules.hardwareConfig(instance)
         progress(operation, "正在关闭桌面")
@@ -195,9 +198,15 @@ class DesktopOperator(
 
     // ── 启动 ──
 
+    /** 接入的，或者从旧版升级来的桌面还没有订阅。停止或移除旧容器前必须先调用，否则桌面关掉后起不来。 */
+    private fun requireSubscription(instance: DesktopInstance) {
+        if (instance.subscriptionUrl == null) throw EngineException("这台桌面还没有订阅，请先编辑桌面，在「访问与网络」里填写订阅链接")
+    }
+
     private fun bringUp(operation: DesktopOperation, id: Long, restart: Boolean) {
         // 排队期间配置可能又改过，以最新的为准
         val instance = mapper.selectById(id) ?: return
+        requireSubscription(instance)
         mapper.updateDesired(id, true)
         monitor.warn(id, null)
 
@@ -211,14 +220,16 @@ class DesktopOperator(
             progress(operation, "正在拉取网关镜像")
             engine.pull(gatewayImage) { percent -> progress(operation, "正在拉取网关镜像 $percent%") }
         }
-        if (instance.subscribed && engine.imageId(proxyImage) == null) {
+        if (engine.imageId(proxyImage) == null) {
             progress(operation, "正在拉取订阅代理镜像")
             engine.pull(proxyImage) { percent -> progress(operation, "正在拉取订阅代理镜像 $percent%") }
         }
 
         var containers = monitor.containersOf(instance)
-        val reusable = containers.complete && instance.subscribed == (containers.proxy != null) && instance.appliedHash == hash && containers.desktop?.imageId == localImage.id
+        val reusable = containers.complete && containers.proxy != null && instance.appliedHash == hash && containers.desktop?.imageId == localImage.id
         if (!reusable) {
+            // 换了订阅的不保留，原来的节点已经不该再用
+            val saved = containers.proxy?.let { subscriptions.saved(it.id) }?.takeIf { it.url == instance.subscriptionUrl }
             if (containers.all.isNotEmpty()) {
                 progress(operation, "正在按新配置重建容器")
                 removeContainers(instance, containers)
@@ -229,7 +240,7 @@ class DesktopOperator(
                 backups.merge(instance, desktopImage)
                 mapper.clearImports(id)
             }
-            create(operation, instance, desktopImage, gatewayImage, proxyImage)
+            create(operation, instance, desktopImage, gatewayImage, proxyImage, saved)
             mapper.updateApplied(id, hash)
             containers = monitor.containersOf(instance)
         }
@@ -335,12 +346,33 @@ class DesktopOperator(
         }
     }
 
-    private fun create(operation: DesktopOperation, instance: DesktopInstance, desktopImage: String, gatewayImage: String, proxyImage: String) {
+    /**
+     * 让运行中的代理 [proxy] 马上改用新的订阅 [next]，不用重启桌面。调用方已确认容器与新配置只差订阅链接。
+     * 选定节点由调用方接着完成。
+     */
+    fun replaceSubscription(instance: DesktopInstance, proxy: String, next: SavedSubscription) {
+        nodeLocks.computeIfAbsent(instance.id) { ReentrantLock() }.withLock {
+            subscriptions.replace(proxy, next)
+            mapper.updateApplied(instance.id, monitor.fingerprint(instance))
+        }
+        monitor.touch()
+    }
+
+    /** [saved] 为重建之前已经下载好的订阅。 */
+    private fun create(
+        operation: DesktopOperation,
+        instance: DesktopInstance,
+        desktopImage: String,
+        gatewayImage: String,
+        proxyImage: String,
+        saved: SavedSubscription?,
+    ) {
         progress(operation, "正在创建网关")
         engine.ensureNetwork(specs.networkName(instance), specs.labels(instance, ROLE_GATEWAY))
         val created = mutableListOf<String>()
         try {
-            if (instance.subscribed) created += engine.create(specs.proxy(instance, proxyImage))
+            val proxyId = engine.create(specs.proxy(instance, proxyImage)).also(created::add)
+            saved?.let { subscriptions.restore(proxyId, it) }
             val gatewayId = engine.create(specs.gateway(instance, gatewayImage)).also(created::add)
             progress(operation, "正在创建桌面")
             engine.create(specs.desktop(instance, desktopImage, gatewayId, engine.directoryExists(desktopImage, DMI_DIRECTORY)))
@@ -425,11 +457,11 @@ class DesktopOperator(
         }
         if (result.online) return null
         val reason = when {
-            instance.proxyType == ProxyType.DIRECT -> ""
-            instance.subscribed -> "，" + (subscriptionProblem(instance, containers) ?: "请在桌面详情里换一个节点")
-            else -> "，请检查上游代理 ${instance.proxyHost}:${instance.proxyPort}"
+            containers.proxy != null -> subscriptionProblem(instance, containers) ?: "请在桌面详情里换一个节点"
+            instance.subscriptionUrl == null -> "请编辑桌面，填写订阅链接"
+            else -> "请重启桌面，改用订阅上网"
         }
-        return "桌面暂时无法上网$reason"
+        return "桌面暂时无法上网，$reason"
     }
 
     private fun subscriptionProblem(instance: DesktopInstance, containers: DesktopContainers): String? = try {
@@ -438,6 +470,9 @@ class DesktopOperator(
         log.info("没能读取「{}」的订阅状态：{}", instance.instanceName, ex.message)
         null
     }
+
+    /** 订阅本身要不要用户处理，如快到期；没有在使用订阅代理时为空。 */
+    fun subscriptionAttention(instance: DesktopInstance): String? = monitor.containersOf(instance).proxy?.takeIf { it.healthy }?.let { subscriptions.attention(it.id) }
 
     /** 重新检测能否上网并更新页面上的提醒；返回提醒内容，能上网时为 null。 */
     fun refreshNetwork(instance: DesktopInstance): String? =
@@ -455,7 +490,7 @@ class DesktopOperator(
         }
     }
 
-    /** 从桌面内访问一个固定的公网地址，检验网关、上游代理和 DNS 整条链路。 */
+    /** 从桌面内访问一个固定的公网地址，检验网关、节点和 DNS 整条链路。 */
     fun checkNetwork(containers: DesktopContainers): NetworkCheck {
         val desktop = containers.desktop?.takeIf { it.running } ?: throw EngineException("桌面没有在运行")
         val result = engine.exec(
@@ -539,15 +574,16 @@ class DesktopOperator(
 
     /**
      * 选定的节点没有生效时重新选定。代理启动时订阅还没有下载成功的，要等 mihomo 自己重试成功后才选得上，在那之前桌面断网。
-     * 顺便核对节点的地址对照表：mihomo 会自己定时更新订阅，对照表可能跟着变。
+     * 顺便核对订阅有没有按时更新，以及节点的地址对照表：mihomo 会自己定时更新订阅，对照表可能跟着变。
      * 配置还没有重启生效的只核对对照表，不选节点：代理用的可能仍是原来的订阅。
      */
     private fun restoreNodes() {
         try {
-            val idle = mapper.selectAll().filter { it.subscribed && it.desiredRunning && monitor.operationOf(it.id) == null }
+            val idle = mapper.selectAll().filter { it.subscriptionUrl != null && it.desiredRunning && monitor.operationOf(it.id) == null }
             val containers = monitor.containersOf(idle)
             for (instance in idle) {
                 val proxy = containers.getValue(instance.id).proxy?.takeIf { it.healthy } ?: continue
+                checkUpdates(instance, proxy.id)
                 try {
                     val remapped = subscriptions.syncHosts(proxy.id)
                     if (!monitor.applied(instance)) {
@@ -572,6 +608,21 @@ class DesktopOperator(
             }
         } catch (ex: Exception) {
             log.debug("跳过订阅节点检查：{}", ex.message)
+        }
+    }
+
+    /** 下载可能要等十几秒，放到后台执行，不耽误其他桌面的恢复检查。上一次还没有结束时跳过。 */
+    private fun checkUpdates(instance: DesktopInstance, proxy: String) {
+        if (!updating.add(instance.id)) return
+        threads.execute {
+            try {
+                // 一直读不到节点的桌面，卡片上的提醒随之说明原因
+                if (subscriptions.checkUpdates(proxy)) recheckNetwork(instance)
+            } catch (ex: EngineException) {
+                log.debug("没能核对「{}」的订阅有没有更新：{}", instance.instanceName, ex.message)
+            } finally {
+                updating.remove(instance.id)
+            }
         }
     }
 

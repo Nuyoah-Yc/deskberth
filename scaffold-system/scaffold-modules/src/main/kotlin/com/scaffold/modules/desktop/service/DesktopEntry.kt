@@ -11,8 +11,11 @@ import org.springframework.stereotype.Component
 const val DESKTOP_HTTP = 3000
 const val DESKTOP_HTTPS = 3001
 
+/** 在本机打开桌面时用的主机名，浏览器总是把它指向本机。不能和网站用同一个，原因见 entry/nginx.conf。 */
+const val DESKTOP_LOCAL_HOST = "desktop.localhost"
+
 /**
- * 全部桌面共用的网页入口，即 `compose.admin.yaml` 里的 entry 服务，桌面自己不占用宿主机端口。
+ * 网站和全部桌面共用的入口，即 `compose.admin.yaml` 里的 entry 服务，桌面自己不占用宿主机端口。
  * 后端把入口接入每台桌面自己的网络，入口按路径 `/<桌面标识>/` 转发；桌面之间仍然互不相通。
  */
 @Component
@@ -21,7 +24,6 @@ class DesktopEntry(
     private val specs: DesktopSpecs,
     @Value("\${scaffold.desktop.entry.id}") private val id: String,
     @Value("\${scaffold.desktop.entry.port}") private val port: Int,
-    @Value("\${scaffold.desktop.entry.local-port}") private val localPort: Int,
 ) {
 
     /** 重建入口时可能短暂存在新旧两个容器。 */
@@ -47,11 +49,9 @@ class DesktopEntry(
     fun endpoint(instance: DesktopInstance, gateway: ContainerSnapshot?): DesktopEndpoint {
         val own = gateway?.ports?.get(DESKTOP_HTTP)
         if (own != null) {
-            return DesktopEndpoint("/", own.hostPort, gateway.ports[DESKTOP_HTTPS]?.hostPort.takeUnless { own.hostIp in LOOPBACK })
+            return DesktopEndpoint("/", "127.0.0.1", own.hostPort, gateway.ports[DESKTOP_HTTPS]?.hostPort.takeUnless { own.hostIp in LOOPBACK })
         }
-        // 访问范围改了但还没有重启时，以正在运行的容器为准
-        val scope = gateway?.labels?.get(LABEL_SCOPE) ?: specs.scope(instance)
-        return DesktopEndpoint(specs.path(instance), localPort, port.takeIf { scope == SCOPE_LAN })
+        return DesktopEndpoint(specs.path(instance), DESKTOP_LOCAL_HOST, port, port)
     }
 
     companion object {

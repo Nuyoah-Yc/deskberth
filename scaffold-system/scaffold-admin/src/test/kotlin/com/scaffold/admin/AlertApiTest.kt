@@ -177,7 +177,7 @@ class AlertApiTest {
     }
 
     @Test
-    fun brokenUpstreamIsReportedAndRefreshesTheCardWarning() {
+    fun offlineDesktopIsReportedAndRefreshesTheCardWarning() {
         val id = desktop("要上网")
         check(0)
         assertThat(runtime(id)["warning"]).isNull()
@@ -189,7 +189,7 @@ class AlertApiTest {
         check(100)
         val alert = alerts("state=open").single()
         assertThat(alert).containsEntry("kind", "offline").containsEntry("target", "要上网")
-        assertThat(alert["detail"].toString()).contains("请检查上游代理 host.docker.internal:7890")
+        assertThat(alert["detail"].toString()).contains("请在桌面详情里换一个节点")
         assertThat(runtime(id)["warning"].toString()).contains("无法上网")
 
         engine.networkStatus = "204 0.1"
@@ -203,6 +203,33 @@ class AlertApiTest {
         check(600)
         check(100)
         assertThat(alerts("state=open")).describedAs("关闭检测后不再告警").isEmpty()
+    }
+
+    /** 订阅是桌面上网的唯一途径，断网之前就要通知，留出续费的时间。 */
+    @Test
+    fun subscriptionIsReportedBeforeItRunsOut() {
+        engine.mihomo.expiresAt = Instant.now().plus(Duration.ofHours(47))
+        val id = desktop("要续费")
+        check(0)
+        check(100)
+        val alert = alerts("state=open").single()
+        assertThat(alert).containsEntry("kind", "subscription").containsEntry("target", "要续费")
+        assertThat(alert["detail"].toString()).contains("2 天内到期")
+
+        // 过期后仍是同一条告警，只更新说明；停掉桌面不算处理好了
+        engine.mihomo.expiresAt = Instant.now().minusSeconds(60)
+        check(300)
+        assertThat(alerts("state=open").single()["detail"]).isEqualTo("订阅已到期")
+        operate(id, "stop", "stopped")
+        check(300)
+        check(100)
+        assertThat(alerts("state=open")).hasSize(1)
+
+        engine.mihomo.expiresAt = Instant.now().plus(Duration.ofDays(30))
+        operate(id, "start", "running")
+        check(300)
+        check(70)
+        assertThat(alerts("state=open")).isEmpty()
     }
 
     @Test
@@ -372,7 +399,7 @@ class AlertApiTest {
     }
 
     private fun create(name: String): Long =
-        idOf(restTemplate.exchangeJson("/api/desktop/instances", HttpMethod.POST, mapOf("name" to name), admin).body)
+        idOf(restTemplate.exchangeJson("/api/desktop/instances", HttpMethod.POST, mapOf("name" to name, "subscriptionUrl" to "https://sub.example.com/a"), admin).body)
 
     private fun desktop(name: String): Long = create(name).also { operate(it, "start") }
 

@@ -12,7 +12,7 @@ usage() {
   status           查看各服务状态
   logs             查看后端最近的日志
   reset-password   忘记密码时，为 admin 重新生成密码并解除登录锁定
-可用环境变量：ADMIN_BIND、ADMIN_PORT、ADMIN_DESKTOP_PORT、ADMIN_DESKTOP_LOCAL_PORT、ADMIN_BACKUP_DIR、BUILD_PROXY、MAVEN_MIRROR_URL、NPM_REGISTRY，说明见 docs/remote-desktop-admin.md。
+可用环境变量：ADMIN_BIND、ADMIN_PORT、ADMIN_BACKUP_DIR、BUILD_PROXY、MAVEN_MIRROR_URL、NPM_REGISTRY，说明见 docs/remote-desktop-admin.md。
 USAGE
 }
 compose() { docker compose -f compose.admin.yaml "$@"; }
@@ -31,13 +31,18 @@ prepare_backups() {
 
 show_address() {
   local address bind port password
-  address="$(compose port frontend 80 2>/dev/null | head -n 1)"
+  address="$(compose port entry 80 2>/dev/null | head -n 1)"
   bind="${address%:*}"; port="${address##*:}"
   [[ "$port" =~ ^[0-9]+$ ]] || fail "无法读取管理后台的端口，请用 status 检查"
   echo "管理后台已启动：http://127.0.0.1:$port"
   if [ "$bind" = 0.0.0.0 ]; then echo "同一网络的其他设备用这台电脑的局域网 IP 打开，端口 $port。"; fi
   password="$(compose exec -T backend sh -c 'cat /data/initial-admin-password 2>/dev/null || true')"
   if [ -n "$password" ]; then echo "账号 admin，密码 $password（登录后请在右上角头像里修改，请勿分享截图）"; fi
+}
+
+# 旧版的网页端口由 frontend 监听，现在归 entry。不先移除旧的，entry 会因为端口被占用而启动失败。
+release_port() {
+  if compose port frontend 80 2>/dev/null | grep -q ':[1-9]'; then compose rm -sf frontend || fail "无法移除旧版的 frontend 容器"; fi
 }
 
 start() {
@@ -50,6 +55,7 @@ start() {
     compose build || fail "构建失败，请检查网络后重试。需要代理时设置 BUILD_PROXY=http://主机:端口"
   fi
   prepare_backups
+  release_port
   compose up -d --wait || fail "管理后台启动失败，请用 logs 查看原因"
   show_address
   if [ -z "$(docker images -q --filter label=org.opencontainers.image.title=Deskberth 2>/dev/null)" ]; then

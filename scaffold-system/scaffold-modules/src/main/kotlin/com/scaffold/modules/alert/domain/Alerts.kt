@@ -8,6 +8,7 @@ enum class AlertKind(val code: String, val text: String) {
     ENGINE("engine", "Docker 连不上"),
     DESKTOP("desktop", "桌面异常"),
     OFFLINE("offline", "桌面无法上网"),
+    SUBSCRIPTION("subscription", "订阅需要处理"),
     ENTRY("entry", "桌面网页打不开"),
     DISK("disk", "磁盘空间不足"),
     CACHE("cache", "Redis 连不上"),

@@ -26,6 +26,6 @@ test('notice result says whether the latest message arrived', () => {
 })
 
 test('every kind and channel has a label', () => {
-  assert.equal(Object.keys(KINDS).length, 7)
+  assert.equal(Object.keys(KINDS).length, 8)
   assert.deepEqual(Object.values(CHANNELS).filter(item => item.signed).map(item => item.label), ['钉钉', '飞书'])
 })

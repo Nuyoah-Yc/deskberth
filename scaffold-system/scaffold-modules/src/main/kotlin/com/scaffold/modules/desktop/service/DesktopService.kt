@@ -19,7 +19,6 @@ import com.scaffold.modules.desktop.domain.DesktopStatus
 import com.scaffold.modules.desktop.domain.DesktopUser
 import com.scaffold.modules.desktop.domain.DesktopWriteRequest
 import com.scaffold.modules.desktop.domain.NetworkCheck
-import com.scaffold.modules.desktop.domain.ProxyType
 import com.scaffold.modules.desktop.domain.RemoveScope
 import com.scaffold.modules.desktop.domain.RuntimeSnapshot
 import com.scaffold.modules.desktop.domain.RuntimeView
@@ -104,17 +103,13 @@ class DesktopService(
         val users = usersOf(rows)
         return excelOf(
             "远程桌面",
-            listOf("桌面名称", "状态", "使用人", "主机名", "访问范围", "时区", "内存上限（MB）", "上网方式", "数据卷", "创建人", "创建时间", "备注"),
+            listOf("桌面名称", "状态", "使用人", "主机名", "虚拟网络地址", "时区", "内存上限（MB）", "订阅", "数据卷", "创建人", "创建时间", "备注"),
             rows.map { row ->
                 listOf(
                     row["name"], (runtime[numberAsLong(row["id"])]?.status ?: DesktopStatus.UNKNOWN).text,
                     users[numberAsLong(row["id"])].orEmpty().joinToString("、") { it.nickname ?: it.username }, row["hostname"],
-                    if (row["lanAccess"] == true) "局域网" else "仅本机", row["timezone"], row["memoryMb"],
-                    when (row["proxyType"]) {
-                        ProxyType.DIRECT -> "直连"
-                        ProxyType.SUBSCRIPTION -> "订阅 ${row["subscriptionHost"]} · ${row["proxyNode"] ?: "自动选择"}"
-                        else -> "${row["proxyType"]}://${row["proxyHost"]}:${row["proxyPort"]}"
-                    },
+                    row["networkIp"], row["timezone"], row["memoryMb"],
+                    row["subscriptionHost"]?.let { "$it · ${row["proxyNode"] ?: "自动选择"}" } ?: "没有填写",
                     row["dataVolume"], row["createBy"], row["createTime"], row["remark"],
                 )
             },
@@ -127,13 +122,12 @@ class DesktopService(
     @DataScope
     fun stream(): SseEmitter = monitor.stream(DataScopeContext.current())
 
-    /** 新增表单的默认值、所用镜像和可以继续使用的旧数据；代理沿用最近一台使用上游代理的可见桌面，没有时取参数配置。 */
+    /** 新增表单的默认值、所用镜像和可以继续使用的旧数据。 */
     @DataScope
     fun options(): Map<String, Any?> {
         val visible = mapper.selectVisibleIds(DataScopeContext.current()).toSet()
         val desktops = mapper.selectAll().filter { it.id in visible }
         val latest = desktops.lastOrNull()
-        val upstream = desktops.lastOrNull { it.usesUpstream }
         val image = monitor.desktopImage()
         // 知道网络 ID 就能申请加入，所以只告诉能新增或编辑桌面的人
         val choices = if (mayConfigure()) networks.choices() else null
@@ -150,9 +144,6 @@ class DesktopService(
                 "timezone" to (latest?.timezone ?: "America/Los_Angeles"),
                 "scale" to (latest?.scale ?: 1),
                 "memoryMb" to params.int("desktop.memory.default", 6144),
-                "proxyType" to (latest?.proxyType ?: ProxyType.SOCKS5),
-                "proxyHost" to (upstream?.proxyHost ?: params.text("desktop.proxy.host") ?: "host.docker.internal"),
-                "proxyPort" to (upstream?.proxyPort ?: params.int("desktop.proxy.port", 7890)),
                 // 有网络就默认加入：沿用最近一台桌面的，没有时用第一个
                 "networkId" to (choices?.firstOrNull { it.id == latest?.networkId } ?: choices?.firstOrNull())?.id,
             ),
@@ -194,8 +185,6 @@ class DesktopService(
             timezone = "America/Los_Angeles"
             memoryMb = params.int("desktop.memory.default", 6144)
             loginPassword = DesktopRules.randomPassword()
-            proxyHost = params.text("desktop.proxy.host")
-            proxyPort = params.int("desktop.proxy.port", 7890)
             dataVolume = DesktopRules.volumeName(instanceKey)
         }
         request.retained?.let { id ->
@@ -236,6 +225,7 @@ class DesktopService(
         if ((before - users).isNotEmpty()) row.loginPassword = DesktopRules.randomPassword()
         applyConfig(row, request)
         requireUnique(row)
+        val next = if (row.subscriptionUrl == url) null else fetchSubscription(row)
         val networkBefore = row.networkId
         switchNetwork(row, request.networkId)
         mapper.updateConfig(row, currentUsername())
@@ -246,10 +236,44 @@ class DesktopService(
         (before - users).forEach { mapper.deleteUser(id, it) }
         (users - before).forEach { mapper.insertUser(id, it, currentUsername()) }
         monitor.touch()
+        if (next != null && replaceSubscription(row, url, next)) return false
         val restartRequired = row.appliedHash != monitor.fingerprint(row)
-        // 换了订阅要重启才生效，在那之前不去动正在使用的节点
-        if (row.subscribed && row.subscriptionUrl == url && row.proxyNode != node) switchNode(row, restartRequired)
+        // 换了订阅而没能马上换用的，重启之前不去动正在使用的节点
+        if (row.subscriptionUrl == url && row.proxyNode != node) switchNode(row, restartRequired)
         return restartRequired
+    }
+
+    /** 正在运行的桌面换订阅时，先下载一次。读不到节点就不保存，免得重启后断网；桌面没有在运行时不检查，为空。 */
+    private fun fetchSubscription(row: DesktopInstance): SavedSubscription? {
+        val running = try {
+            monitor.containersOf(row).desktop?.running == true
+        } catch (_: EngineException) {
+            // 连不上 Docker 时仍然可以改配置
+            false
+        }
+        if (!running) return null
+        return try {
+            subscriptions.fetch(row.subscriptionUrl!!)
+        } catch (ex: EngineException) {
+            throw BusinessException("新的订阅不能使用，配置没有保存：${ex.message}")
+        }
+    }
+
+    /** 除了订阅没有其他要重启的改动时，马上换用新的订阅 [next]，不打断桌面里的程序。返回是否已经换用；[before] 为原来的链接。 */
+    private fun replaceSubscription(row: DesktopInstance, before: String?, next: SavedSubscription): Boolean {
+        row.subscriptionUrl = before
+        val onlyLink = monitor.applied(row)
+        row.subscriptionUrl = next.url
+        if (!onlyLink || monitor.operationOf(row.id) != null) return false
+        try {
+            val proxy = monitor.containersOf(row).proxy?.takeIf { it.healthy } ?: return false
+            operator.replaceSubscription(row, proxy.id, next)
+        } catch (ex: EngineException) {
+            log.info("「{}」没能马上换用新的订阅：{}", row.instanceName, ex.message)
+            return false
+        }
+        switchNode(row, restartRequired = false)
+        return true
     }
 
     /** 换节点立即生效，不用重启桌面。桌面没有在运行时什么也不做，启动时会按配置选定。 */
@@ -324,7 +348,7 @@ class DesktopService(
         return engineCall { subscriptions.preview(url) }
     }
 
-    /** 正在使用的订阅和各节点的延迟；桌面没有在运行，或没有使用订阅时为空。 */
+    /** 正在使用的订阅和各节点的延迟；桌面没有在运行，或者还没有改用订阅时为空。 */
     @DataScope
     fun subscription(id: Long): SubscriptionView? {
         val instance = requireVisible(id)
@@ -344,7 +368,7 @@ class DesktopService(
 
     private fun withProxy(id: Long, action: (String, DesktopInstance) -> SubscriptionView): SubscriptionView {
         val instance = requireVisible(id)
-        return engineCall { action(runningProxy(instance) ?: throw EngineException("桌面没有在运行，或没有使用订阅"), instance) }
+        return engineCall { action(runningProxy(instance) ?: throw EngineException("桌面没有在运行，或者还没有改用订阅"), instance) }
     }
 
     private fun runningProxy(instance: DesktopInstance): String? = monitor.containersOf(instance).proxy?.takeIf { it.healthy }?.id

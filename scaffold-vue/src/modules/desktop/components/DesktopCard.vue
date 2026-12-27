@@ -7,9 +7,10 @@ import { hasPermission } from '@/directives/permission'
 import type { DesktopRow, DesktopStatus, RuntimeView } from '../api'
 import type { UsageHistory } from '../runtime'
 import { isSubmitting, openDesktop, operate } from '../actions'
-import { allowedActions, formatGb, formatRate, formatUptime, proxyText, STATUS, userNames } from '../utils/format'
+import { allowedActions, formatGb, formatRate, formatUptime, nodeText, STATUS, userNames } from '../utils/format'
 import DesktopScreen from './DesktopScreen.vue'
 import LiveTrace from './LiveTrace.vue'
+import NetworkAddress from './NetworkAddress.vue'
 import StatusBadge from './StatusBadge.vue'
 
 const props = defineProps<{
@@ -53,8 +54,10 @@ const note = computed(() => {
     <div class="desk-body">
       <div class="desk-title">
         <button type="button" class="link-btn desk-name" @click="emit('detail')">{{ row.name }}</button>
-        <span class="desk-meta">{{ row.hostname }}<i />{{ row.lanAccess ? '局域网' : '仅本机' }}<template v-if="row.users.length"><i /><span class="ellipsis" :title="`使用人：${userNames(row.users)}`">{{ userNames(row.users) }}</span></template></span>
+        <span class="desk-meta">{{ row.hostname }}<template v-if="row.users.length"><i /><span class="ellipsis" :title="`使用人：${userNames(row.users)}`">{{ userNames(row.users) }}</span></template></span>
       </div>
+
+      <NetworkAddress v-if="row.networkIp" :ip="row.networkIp" :state="runtime?.network?.state" />
 
       <p v-if="note" :class="['desk-note', `is-${note.tone}`]" :title="note.text" role="status">
         <span v-if="note.tone === 'busy'" class="spinner" aria-hidden="true" />
@@ -70,7 +73,7 @@ const note = computed(() => {
       <dl v-else class="desk-facts">
         <div><dt>内存上限</dt><dd class="tnum">{{ (row.memoryMb / 1024).toFixed(row.memoryMb % 1024 ? 1 : 0) }} GB</dd></div>
         <div><dt>时区</dt><dd>{{ row.timezone }}</dd></div>
-        <div><dt>上网方式</dt><dd :title="proxyText(row)">{{ proxyText(row) }}</dd></div>
+        <div><dt>节点</dt><dd :title="nodeText(row)">{{ nodeText(row) }}</dd></div>
       </dl>
 
       <div class="desk-actions">

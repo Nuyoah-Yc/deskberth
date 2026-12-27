@@ -12,7 +12,7 @@ import { fetchAllPages } from '@/utils/pages'
 import { desktopApi, type AdoptionCandidate, type DesktopAction, type DesktopRow, type DesktopStatus } from '../../api'
 import { useDesktopRuntime } from '../../runtime'
 import { isSubmitting, openDesktop, operate, operateAll } from '../../actions'
-import { allowedActions, formatGb, formatUptime, proxyText, STATUS, userNames } from '../../utils/format'
+import { allowedActions, formatGb, formatUptime, nodeText, STATUS, userNames } from '../../utils/format'
 import AdoptDialog from '../../components/AdoptDialog.vue'
 import DesktopCard from '../../components/DesktopCard.vue'
 import DesktopDrawer from '../../components/DesktopDrawer.vue'
@@ -38,8 +38,8 @@ const columns: Column[] = [
   { key: 'status', title: '状态', minWidth: 170 },
   { key: 'usage', title: '资源占用', width: 190 },
   { key: 'users', title: '使用人', minWidth: 130 },
-  { key: 'scope', title: '访问范围', width: 110 },
-  { key: 'proxy', title: '上网方式', minWidth: 170 },
+  { key: 'networkIp', title: '虚拟网络地址', width: 140 },
+  { key: 'proxy', title: '节点', minWidth: 170 },
   { key: 'uptime', title: '已运行', width: 120 },
   { key: 'createTime', title: '创建时间', width: 150, sortable: true },
   { key: 'actions', title: '操作', width: 190, className: 'col-actions' },
@@ -244,8 +244,8 @@ const usageText = (row: DesktopRow) => runtimeOf(row)?.usage ?? null
       <span v-else class="muted">—</span>
     </template>
     <template #cell-users="{ row }"><span class="muted">{{ userNames(row.users) || '—' }}</span></template>
-    <template #cell-scope="{ row }"><span class="muted">{{ row.lanAccess ? '局域网' : '仅本机' }}</span></template>
-    <template #cell-proxy="{ row }"><span class="muted">{{ proxyText(row) }}</span></template>
+    <template #cell-networkIp="{ row }"><span class="muted tnum">{{ row.networkIp || '没有加入' }}</span></template>
+    <template #cell-proxy="{ row }"><span class="muted">{{ nodeText(row) }}</span></template>
     <template #cell-uptime="{ row }"><span class="tnum soft">{{ formatUptime(runtimeOf(row)?.startedAt ?? null, now) || '—' }}</span></template>
     <template #cell-createTime="{ row }"><span class="tnum soft">{{ row.createTime }}</span></template>
     <template #cell-actions="{ row }">

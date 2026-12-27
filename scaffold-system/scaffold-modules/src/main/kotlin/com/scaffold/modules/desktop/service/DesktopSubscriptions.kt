@@ -6,9 +6,12 @@ import com.scaffold.common.exception.BusinessException
 import com.scaffold.modules.desktop.domain.BLOCKED_NODE
 import com.scaffold.modules.desktop.domain.SubscriptionView
 import com.scaffold.modules.desktop.domain.nodeHosts
+import com.scaffold.modules.desktop.domain.subscriptionEnded
 import com.scaffold.modules.desktop.domain.subscriptionFailure
+import com.scaffold.modules.desktop.domain.subscriptionNotice
 import com.scaffold.modules.desktop.domain.subscriptionOf
 import com.scaffold.modules.desktop.domain.subscriptionProblem
+import com.scaffold.modules.desktop.domain.subscriptionStale
 import com.scaffold.modules.desktop.engine.ContainerEngine
 import com.scaffold.modules.desktop.engine.ContainerFile
 import com.scaffold.modules.desktop.engine.EngineException
@@ -31,6 +34,9 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
+/** 从代理容器里取出的订阅：[archive] 为原样的文件，带着下载时间；[url] 为它的链接。 */
+class SavedSubscription(val url: String, val archive: ByteArray)
+
 /**
  * 桌面的订阅：下载、解析、测速和连接节点都由代理容器里的 mihomo 完成，这里只负责查看状态和下达操作。
  * mihomo 的接口只监听容器自己的 127.0.0.1，后端也不在桌面的网络里，所以用在容器内执行命令的方式访问。
@@ -49,13 +55,26 @@ class DesktopSubscriptions(
     /** 每次试读都要启动一个容器，限制同时进行的数量。 */
     private val previews = Semaphore(MAX_PREVIEWS)
 
-    /** 一个代理容器最近核对过的订阅内容，没有变化时不必重新解析。 */
-    private class HostCheck {
+    /** 一个代理容器的情况，容器删除后由 [forget] 清除。 */
+    private class ProxyState {
+        /** 改动订阅文件和配置时持有。 */
         val lock = ReentrantLock()
+
+        /** 最近核对过地址对照表的订阅内容，没有变化时不必重新解析。 */
         var digest: Int? = null
+
+        /** 最近一次由后台下载订阅失败的原因；下载成功后清空。 */
+        @Volatile
+        var failure: String? = null
+
+        /** 下次检查订阅有没有按时更新的时间。 */
+        @Volatile
+        var checkAt: Instant = Instant.EPOCH
     }
 
-    private val hostChecks = ConcurrentHashMap<String, HostCheck>()
+    private val states = ConcurrentHashMap<String, ProxyState>()
+
+    private fun stateOf(container: String): ProxyState = states.computeIfAbsent(container) { ProxyState() }
 
     // ── 正在运行的桌面 ──
 
@@ -64,7 +83,43 @@ class DesktopSubscriptions(
         val selected = selected(container)
         val current = if (selected == AUTO_GROUP) get(container, "/proxies/$AUTO_GROUP").path("now").asText() else selected
         val view = subscriptionOf(provider(container), current.takeUnless { it.isEmpty() || it == BLOCKED_NODE })
-        return view.copy(problem = subscriptionProblem(view, wanted, selected.takeUnless { it == AUTO_GROUP }, Instant.now()))
+        val failure = stateOf(container).failure
+        val now = Instant.now()
+        return view.copy(
+            problem = subscriptionProblem(view, wanted, selected.takeUnless { it == AUTO_GROUP }, failure, now),
+            notice = subscriptionNotice(view, failure, now),
+        )
+    }
+
+    /** 订阅本身要不要用户处理：到期、流量用完，或者快到了，或者一直没能更新。与选了哪个节点、节点通不通无关。 */
+    fun attention(container: String): String? {
+        val view = subscriptionOf(provider(container))
+        return subscriptionEnded(view, Instant.now()) ?: subscriptionNotice(view, stateOf(container).failure, Instant.now())
+    }
+
+    /**
+     * mihomo 会自动更新订阅，失败了也会自己重试，但不说明原因。没有按时更新时在这里再下载一次，成功了最好，失败就记下原因。
+     * 可以随时调用，没到时间什么也不做；返回原因是否有变化。
+     */
+    fun checkUpdates(container: String): Boolean {
+        val state = stateOf(container)
+        val now = Instant.now()
+        if (now.isBefore(state.checkAt)) return false
+        val view = subscriptionOf(provider(container))
+        val before = state.failure
+        if (!subscriptionStale(view, now)) {
+            state.checkAt = now.plus(UPDATE_CHECK)
+            state.failure = null
+            return before != null
+        }
+        // 一个节点也没有时桌面正断着网，查得勤一些
+        state.checkAt = now.plus(if (view.nodes.isEmpty()) UPDATE_CHECK else UPDATE_RETRY)
+        try {
+            download(container)
+        } catch (ex: EngineException) {
+            log.debug("订阅仍然没有更新成功：{}", ex.message)
+        }
+        return state.failure != before
     }
 
     /** 重新测试全部节点的延迟。一个新结果也没有等到时报错，不把上次的延迟当成这次的。 */
@@ -90,22 +145,65 @@ class DesktopSubscriptions(
      * 订阅会自动更新，所以除了下载之后，定期检查时也要核对。
      */
     fun syncHosts(container: String): Boolean {
-        val check = hostChecks.computeIfAbsent(container) { HostCheck() }
-        check.lock.withLock {
+        val state = stateOf(container)
+        state.lock.withLock {
             val subscription = engine.readFile(container, SUBSCRIPTION_PATH) ?: return false
             val digest = subscription.contentHashCode()
-            if (check.digest == digest) return false
+            if (state.digest == digest) return false
             val config = engine.readFile(container, MIHOMO_CONFIG_PATH)?.toString(Charsets.UTF_8) ?: return false
             val next = specs.withHosts(config, nodeHosts(subscription.toString(Charsets.UTF_8)))
             val changed = next != config && reload(container, next)
-            check.digest = digest
+            state.digest = digest
             return changed
         }
     }
 
     /** 代理容器删除后不再需要的记录。 */
     fun forget(container: String) {
-        hostChecks.remove(container)
+        states.remove(container)
+    }
+
+    // ── 保留和更换 ──
+
+    /** 代理容器里已经下载好的订阅；还没有下载成功过，或者读不出来时为空。容器不需要在运行。 */
+    fun saved(container: String): SavedSubscription? = try {
+        engine.readFile(container, MIHOMO_CONFIG_PATH)?.toString(Charsets.UTF_8)?.let { config ->
+            if (engine.readFile(container, SUBSCRIPTION_PATH) == null) null
+            else SavedSubscription(specs.linkOf(config), engine.openArchive(container, SUBSCRIPTION_PATH).use { it.readAllBytes() })
+        }
+    } catch (ex: EngineException) {
+        log.info("没能取出已经下载的订阅：{}", ex.message)
+        null
+    }
+
+    /** 放进还没有启动的代理容器。mihomo 启动后直接使用这些节点，再自己去更新，机场暂时连不上也不会断网。 */
+    fun restore(container: String, subscription: SavedSubscription) {
+        try {
+            engine.extractArchive(container, MIHOMO_HOME, subscription.archive.inputStream())
+        } catch (ex: EngineException) {
+            log.info("没能保留已经下载的订阅，启动时重新下载：{}", ex.message)
+        }
+    }
+
+    /** 用临时容器下载 [url]，确认里面有节点。失败时说明原因。 */
+    fun fetch(url: String): SavedSubscription =
+        probe(url) { saved(it) ?: throw EngineException("没能保存下载到的订阅，请稍后再试") }
+
+    /** 让运行中的代理改用已经下载好的 [next]，立即生效。选定的节点由调用方重新选。没有成功时仍使用原来的订阅。 */
+    fun replace(container: String, next: SavedSubscription) {
+        val state = stateOf(container)
+        state.lock.withLock {
+            val previous = saved(container)
+            engine.extractArchive(container, MIHOMO_HOME, next.archive.inputStream())
+            if (!reload(container, specs.mihomoConfig(next.url, PROXY_PORT))) {
+                previous?.let { engine.extractArchive(container, MIHOMO_HOME, it.archive.inputStream()) }
+                throw EngineException("订阅代理没有接受新的订阅")
+            }
+            state.digest = null
+            state.failure = null
+            syncHosts(container)
+        }
+        awaitFirstTests(container)
     }
 
     /** 配置里有订阅链接，所以写成文件，不放在命令的参数里。mihomo 接受之后才替换原来的配置，写坏了也不影响它下次启动。 */
@@ -114,7 +212,7 @@ class DesktopSubscriptions(
         val reply = call(container, "PUT", "/configs", json.writeValueAsString(mapOf("path" to NEXT_CONFIG_PATH)), wait = RELOAD_TIMEOUT) ?: throw EngineException(NO_RESPONSE)
         val accepted = reply.status == 204
         engine.exec(container, if (accepted) listOf("mv", "-f", NEXT_CONFIG_PATH, MIHOMO_CONFIG_PATH) else listOf("rm", "-f", NEXT_CONFIG_PATH))
-        if (!accepted) log.warn("mihomo 没有接受订阅自带的地址对照表，继续使用原来的配置")
+        if (!accepted) log.warn("mihomo 没有接受新的配置，继续使用原来的")
         return accepted
     }
 
@@ -145,8 +243,17 @@ class DesktopSubscriptions(
 
     // ── 保存之前 ──
 
-    /** 用临时容器读取 [url] 里的节点并测速。整个过程要赶在网页请求超时（一分钟）之前结束。 */
-    fun preview(url: String): SubscriptionView {
+    /** 用临时容器读取 [url] 里的节点并测速。 */
+    fun preview(url: String): SubscriptionView = probe(url) { id ->
+        syncHosts(id)
+        awaitFirstTests(id)
+        val view = subscriptionOf(provider(id))
+        val now = Instant.now()
+        view.copy(problem = subscriptionProblem(view, null, null, null, now), notice = subscriptionNotice(view, null, now))
+    }
+
+    /** 用临时容器下载 [url]，成功后交给 [read]。整个过程要赶在网页请求超时（一分钟）之前结束。 */
+    private fun <T> probe(url: String, read: (container: String) -> T): T {
         if (!previews.tryAcquire()) throw BusinessException("同时读取订阅的人太多，请稍后再试")
         try {
             val id = engine.create(specs.probe(url, localImage()))
@@ -155,10 +262,7 @@ class DesktopSubscriptions(
                 if (!poll(START_TIMEOUT) { call(id, "GET", "/version")?.status == 200 }) throw EngineException("订阅代理没有响应，请稍后再试")
                 // mihomo 启动时会自己下载一次，但失败时不说明原因，只能再主动下载一次
                 if (!awaitNodes(id, FIRST_DOWNLOAD)) download(id)
-                syncHosts(id)
-                awaitFirstTests(id)
-                val view = subscriptionOf(provider(id))
-                return view.copy(problem = subscriptionProblem(view, null, null, Instant.now()))
+                return read(id)
             } finally {
                 forget(id)
                 engine.remove(id)
@@ -218,9 +322,13 @@ class DesktopSubscriptions(
 
     private fun download(container: String) {
         val reply = call(container, "PUT", PROVIDER_PATH, wait = DOWNLOAD_TIMEOUT)
-        if (reply?.status == 204) return
+        val state = stateOf(container)
+        if (reply?.status == 204) {
+            state.failure = null
+            return
+        }
         val message = reply?.let { runCatching { json.readTree(it.body).path("message").asText() }.getOrNull() }
-        throw EngineException(subscriptionFailure(message))
+        throw EngineException(subscriptionFailure(message).also { state.failure = it })
     }
 
     /** 每个节点最近一次测速的时间；还没有测过的为空。 */
@@ -304,7 +412,10 @@ class DesktopSubscriptions(
 
         /** 等待 mihomo 接受的新配置；要和正式的配置在同一个目录，mihomo 不读取别处的文件。 */
         const val NEXT_CONFIG_PATH = "$MIHOMO_CONFIG_PATH.next"
+        val MIHOMO_HOME = MIHOMO_CONFIG_PATH.substringBeforeLast('/')
         const val MAX_PREVIEWS = 3
+        val UPDATE_CHECK: Duration = Duration.ofMinutes(5)
+        val UPDATE_RETRY: Duration = Duration.ofHours(1)
         val POLL_INTERVAL: Duration = Duration.ofMillis(300)
         val PULL_WAIT: Duration = Duration.ofSeconds(15)
         val START_TIMEOUT: Duration = Duration.ofSeconds(8)

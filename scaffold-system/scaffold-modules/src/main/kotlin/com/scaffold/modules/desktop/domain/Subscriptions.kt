@@ -5,6 +5,7 @@ import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -21,7 +22,8 @@ data class ProxyNode(val name: String, val type: String, val delayMs: Int?, val 
  * @property current 正在使用的节点；自动选择时为选中的那个，还没有可用节点或只是试读订阅时为空
  * @property updatedAt 最近一次成功下载订阅的时间
  * @property usedBytes 已用流量；机场没有提供时为空，[totalBytes]、[expiresAt] 相同
- * @property problem 需要用户处理的问题
+ * @property problem 正在影响上网，需要用户处理的问题
+ * @property notice 现在还能用，但要尽早处理的事，如快到期；有 [problem] 说明订阅已经到期或用完时为空
  * @property untested 重新测速时，到时间还没有新结果的节点数；它们的延迟是上次的
  */
 data class SubscriptionView(
@@ -32,6 +34,7 @@ data class SubscriptionView(
     val totalBytes: Long? = null,
     val expiresAt: Instant? = null,
     val problem: String? = null,
+    val notice: String? = null,
     val untested: Int = 0,
 )
 
@@ -59,13 +62,12 @@ fun subscriptionOf(provider: JsonNode, current: String? = null): SubscriptionVie
  *
  * @param wanted 用户选定的节点；为空表示自动选择
  * @param selected 代理现在选定的节点；为空表示自动选择，为 [BLOCKED_NODE] 表示断网
+ * @param failure 最近一次下载订阅失败的原因；没有失败时为空
  */
-fun subscriptionProblem(view: SubscriptionView, wanted: String?, selected: String?, now: Instant): String? {
+fun subscriptionProblem(view: SubscriptionView, wanted: String?, selected: String?, failure: String?, now: Instant): String? {
     val node = view.nodes.firstOrNull { it.name == wanted }
-    return when {
-        view.nodes.isEmpty() -> "还没有读到节点，请点「更新订阅」查看原因"
-        view.expiresAt?.isBefore(now) == true -> "订阅已到期"
-        view.totalBytes != null && (view.usedBytes ?: 0) >= view.totalBytes -> "订阅的流量已用完"
+    return subscriptionEnded(view, now) ?: when {
+        view.nodes.isEmpty() -> "还没有读到节点" + (failure?.let { "：$it" } ?: "，请点「更新订阅」查看原因")
         view.nodes.all { it.tested && it.delayMs == null } -> "全部节点都连不上"
         wanted == null -> if (selected == BLOCKED_NODE) "自动选择还没有生效，请稍候。一直没有生效时请重启桌面" else null
         node == null -> "选定的节点「$wanted」不在正在使用的订阅里，" + when (selected) {
@@ -79,6 +81,34 @@ fun subscriptionProblem(view: SubscriptionView, wanted: String?, selected: Strin
         else -> null
     }
 }
+
+/** 订阅已经到期或用完；机场没有提供这些信息时为空。 */
+fun subscriptionEnded(view: SubscriptionView, now: Instant): String? = when {
+    view.expiresAt?.isBefore(now) == true -> "订阅已到期"
+    view.totalBytes != null && (view.usedBytes ?: 0) >= view.totalBytes -> "订阅的流量已用完"
+    else -> null
+}
+
+/** 现在还能用，但要尽早处理的事。续费和换链接都要时间，而订阅是桌面上网的唯一途径，所以提前说。[failure] 同 [subscriptionProblem]。 */
+fun subscriptionNotice(view: SubscriptionView, failure: String?, now: Instant): String? {
+    val left = view.expiresAt?.let { Duration.between(now, it) }
+    val remaining = view.totalBytes?.let { it - (view.usedBytes ?: 0) }
+    return when {
+        view.nodes.isEmpty() || subscriptionEnded(view, now) != null -> null
+        left != null && left < EXPIRY_NOTICE -> "订阅将在 ${left.toDays() + 1} 天内到期，请及时续费"
+        remaining != null && remaining * 10 < view.totalBytes -> "订阅的流量只剩 ${formatBytes(remaining)}"
+        failure != null && subscriptionStale(view, now) -> "订阅自动更新失败：$failure。桌面仍在使用上次下载的节点"
+        else -> null
+    }
+}
+
+/** mihomo 每 12 小时自动更新一次，超过这个时间说明没有更新成功。 */
+fun subscriptionStale(view: SubscriptionView, now: Instant): Boolean = view.updatedAt?.isBefore(now.minus(STALE_AFTER)) ?: true
+
+private val EXPIRY_NOTICE: Duration = Duration.ofDays(3)
+private val STALE_AFTER: Duration = Duration.ofHours(13)
+
+private fun formatBytes(bytes: Long): String = if (bytes >= 1L shl 30) "%.1f GB".format(bytes / 1073741824.0) else "${bytes shr 20} MB"
 
 /** 订阅最大的字节数，与 mihomo 的下载上限相同。 */
 const val MAX_SUBSCRIPTION = 16 shl 20
@@ -127,10 +157,12 @@ private fun covers(pattern: String, domain: String): Boolean = when {
 }
 
 private val HTTP_STATUS = Regex("^(\\d{3})\\b")
+private val LINK = Regex("https?://[^\\s\"]+")
 
 /** 把 mihomo 下载订阅失败的原因换成用户看得懂的说明。原文常带着完整的订阅链接，不能直接展示。 */
 fun subscriptionFailure(message: String?): String {
-    val text = message.orEmpty()
+    // 链接里常有 yaml、convert、dns 这样的字，留着会认错原因
+    val text = message.orEmpty().replace(LINK, "")
     val status = HTTP_STATUS.find(text)?.groupValues?.get(1)
     return when {
         status != null -> "订阅服务器返回 $status，链接可能已经失效或到期，请到机场重新复制"

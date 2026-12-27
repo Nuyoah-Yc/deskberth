@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
-import { Button, Field, RadioGroup, Segmented, Select, Switch, TextInput, type SelectOption } from '@/components/ui'
+import { Button, Field, Segmented, Select, Switch, TextInput, type SelectOption } from '@/components/ui'
 import { FormDialog } from '@/components/business'
 import { pushToast, toastError } from '@/composables/toast'
 import { hasPermission } from '@/directives/permission'
 import { pattern, range, required, validate, type Rule } from '@/utils/validate'
-import { desktopApi, type DesktopOptions, type DesktopRow, type DesktopWriteRequest, type ProxyType, type SubscriptionView } from '../api'
+import { desktopApi, type DesktopOptions, type DesktopRow, type DesktopWriteRequest, type SubscriptionView } from '../api'
 import { nodeOptions } from '../utils/format'
 import SubscriptionStatus from './SubscriptionStatus.vue'
 
@@ -22,27 +22,14 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
 
 type Tab = 'basic' | 'network' | 'display'
 const TABS = [{ label: '基本设置', value: 'basic' as Tab }, { label: '访问与网络', value: 'network' as Tab }, { label: '显示与设备', value: 'display' as Tab }]
-type Mode = 'subscription' | 'upstream' | 'direct'
-const MODES = [{ label: '订阅', value: 'subscription' as Mode }, { label: '上游代理', value: 'upstream' as Mode }, { label: '直连', value: 'direct' as Mode }]
-const MODE_HINTS: Record<Mode, string> = {
-  subscription: '桌面的全部流量都经过订阅里的节点，每台桌面的订阅互不影响。',
-  upstream: '桌面的全部流量都经过这个代理。',
-  direct: '桌面直接使用本机网络，网站会看到本机的公网 IP。',
-}
-const PROTOCOLS = [{ label: 'SOCKS5', value: 'socks5' as ProxyType }, { label: 'HTTP', value: 'http' as ProxyType }]
-const SCOPES = [
-  { label: '仅本机', value: 'local', desc: '只能在运行 Docker 的这台电脑上打开。' },
-  { label: '局域网', value: 'lan', desc: '同一网络的其他设备也能用 HTTPS 打开。证书是自签名的，浏览器首次会提示不安全，确认后继续即可。' },
-]
 const SCALES = [{ label: '1 倍 · 普通屏', value: 1 }, { label: '2 倍 · 高分屏', value: 2 }]
 
 const emptyForm = () => ({
   name: '', remark: '', hostname: '', timezone: '', hardwareKey: '', pageTitle: 'Desktop', scale: 1,
   memoryGb: 6 as number | null, cpuLimit: null as number | null,
-  scope: 'local', allowedOrigins: '',
+  allowedOrigins: '',
   loginUser: 'desktop', loginPassword: '',
-  proxyType: 'socks5' as ProxyType, proxyHost: '', proxyPort: null as number | null, proxyUsername: '', proxyPassword: '',
-  clearProxyPassword: false, subscriptionUrl: '', proxyNode: '', hostAccess: false, microphone: false, webcam: false,
+  subscriptionUrl: '', proxyNode: '', hostAccess: false, microphone: false, webcam: false,
   userIds: [] as Array<string | number>,
   /** 空字符串表示不加入 */
   networkId: '',
@@ -96,31 +83,18 @@ const networkHint = computed(() => {
   if (!form.networkId) return '加入后，装了 ZeroTier 的设备在任何地方都能打开这台桌面'
   // 接入后还没重建过的桌面不在自己的网络里，重启时才会重建
   const effect = !editing.value ? '' : props.row?.composeProject ? '。这台桌面是接入的，重启后才会加入' : '。保存后立即生效，不用重启'
-  return `网络里的设备在任何地方都能打开这台桌面，仍然要输入登录密码${effect}`
+  const address = form.networkId === props.row?.networkId ? `这台桌面的地址是 ${props.row.networkIp}。` : ''
+  return `${address}网络里的设备在任何地方都能打开这台桌面，仍然要输入登录密码${effect}`
 })
 const usersBefore = computed(() => (props.row?.users ?? []).map(user => user.userId))
 const usersChanged = computed(() => form.userIds.length !== usersBefore.value.length || usersBefore.value.some(id => !form.userIds.includes(id)))
 const usersHint = computed(() => {
   if (usersBefore.value.some(id => !form.userIds.includes(id))) return '移除使用人会更换桌面的登录密码，重启桌面后生效，之后对方就打不开了'
-  if (form.userIds.length && form.scope === 'local' && !form.networkId) return '这台桌面现在只能在本机打开。使用人要从其他设备打开时，请在「访问与网络」里改为局域网，或者加入虚拟网络'
   return '对方登录后，在「我的桌面」里打开、启动和停止这台桌面，看不到后台菜单'
 })
 const zones = ((Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? ['America/New_York', 'America/Los_Angeles', 'Asia/Shanghai'])
 
-/* ── 上网方式 ── */
-const isUpstream = (type: ProxyType) => type === 'socks5' || type === 'http'
-/** 切到别的方式再切回来时，仍是原来的协议 */
-const protocol = ref<ProxyType>('socks5')
-watch(() => form.proxyType, (type) => { if (isUpstream(type)) protocol.value = type })
-const mode = computed<Mode>({
-  get: () => (isUpstream(form.proxyType) ? 'upstream' : form.proxyType as Mode),
-  set: (value) => { form.proxyType = value === 'upstream' ? protocol.value : value },
-})
-
-/** 只在选了对应的上网方式时检查 */
-const whenMode = (wanted: Mode, rule: Rule): Rule => value => (mode.value === wanted ? rule(value) : undefined)
-
-/* ── 订阅：保存之前先读取节点 ── */
+/* ── 订阅：桌面上网的唯一途径，保存之前可以先读取节点 ── */
 const typedUrl = computed(() => form.subscriptionUrl.trim())
 /** 已保存的订阅和新填写的订阅分开记，清空输入框就回到已保存的 */
 const savedView = ref<SubscriptionView | null>(null)
@@ -132,9 +106,14 @@ const nodes = computed(() => nodeOptions(subscription.value?.nodes ?? [], form.p
 let readId = 0
 
 const urlRules = computed<Rule[]>(() => [
-  whenMode('subscription', value => (props.row?.subscriptionHost ? undefined : required('请填写订阅链接')(value))),
-  whenMode('subscription', pattern(/^\s*https:\/\/[^\s]+\s*$/, '订阅链接要以 https:// 开头')),
+  value => (props.row?.subscriptionHost ? undefined : required('请填写订阅链接')(value)),
+  pattern(/^\s*https:\/\/[^\s]+\s*$/, '订阅链接要以 https:// 开头'),
 ])
+const urlHint = computed(() => {
+  if (!props.row?.subscriptionHost) return '从机场复制的 Clash 或 V2Ray 订阅。桌面的全部外网流量都经过其中的节点，每台桌面的订阅互不影响'
+  if (typedUrl.value && props.running) return '保存时会先下载新的订阅，成功后立即换用，不用重启桌面；下载失败则不保存'
+  return `已保存 ${props.row.subscriptionHost} 的链接，留空表示不修改`
+})
 
 watch(typedUrl, () => {
   readId += 1
@@ -175,7 +154,6 @@ watch(() => props.open, async (open) => {
   tab.value = 'basic'
   options.value = null
   readId += 1
-  protocol.value = 'socks5'
   savedView.value = null
   typedView.value = null
   reading.value = false
@@ -185,28 +163,27 @@ watch(() => props.open, async (open) => {
     Object.assign(form, {
       name: row.name, remark: row.remark ?? '', hostname: row.hostname, timezone: row.timezone, pageTitle: row.pageTitle, scale: row.scale,
       hardwareKey: row.hardwareKey ?? '',
-      memoryGb: row.memoryMb / 1024, cpuLimit: row.cpuLimit, scope: row.lanAccess ? 'lan' : 'local',
-      allowedOrigins: row.allowedOrigins ?? '', loginUser: row.loginUser, proxyType: row.proxyType, proxyHost: row.proxyHost ?? '', proxyPort: row.proxyPort,
-      proxyUsername: row.proxyUsername ?? '', proxyNode: row.proxyNode ?? '', hostAccess: row.hostAccess, microphone: row.microphone, webcam: row.webcam,
+      memoryGb: row.memoryMb / 1024, cpuLimit: row.cpuLimit,
+      allowedOrigins: row.allowedOrigins ?? '', loginUser: row.loginUser, proxyNode: row.proxyNode ?? '', hostAccess: row.hostAccess, microphone: row.microphone, webcam: row.webcam,
       userIds: [...usersBefore.value], networkId: row.networkId ?? '',
     })
     // 正在运行的桌面随时知道各节点的延迟，不用再点「读取节点」
-    if (row.proxyType === 'subscription' && props.running && props.applied) readNodes(() => desktopApi.subscription(row.id), true)
+    if (row.subscriptionHost && props.running && props.applied) readNodes(() => desktopApi.subscription(row.id), true)
   }
   try {
     const data = await desktopApi.options()
     if (current !== loadId) return
     options.value = data
     if (row) return
-    const { memoryMb, proxyHost, networkId, ...rest } = data.defaults
-    Object.assign(form, rest, { proxyHost: proxyHost ?? '', networkId: networkId ?? '', memoryGb: memoryMb / 1024 })
+    const { memoryMb, networkId, ...rest } = data.defaults
+    Object.assign(form, rest, { networkId: networkId ?? '', memoryGb: memoryMb / 1024 })
   } catch (error) {
     if (current === loadId) toastError(error, '可选项加载失败')
   }
 })
 
 const TAB_OF: Partial<Record<keyof Form, Tab>> = {
-  allowedOrigins: 'network', proxyHost: 'network', proxyPort: 'network', subscriptionUrl: 'network',
+  allowedOrigins: 'network', subscriptionUrl: 'network',
   pageTitle: 'display',
 }
 
@@ -220,8 +197,6 @@ function check() {
     loginUser: [required('请输入登录账号'), pattern(/^[A-Za-z0-9._-]{1,32}$/, '只能使用英文字母、数字和 . _ -')],
     loginPassword: [pattern(/^[A-Za-z0-9._~-]{16,128}$/, '至少 16 位，只能使用英文字母、数字和 . _ ~ -')],
     subscriptionUrl: urlRules.value,
-    proxyHost: [whenMode('upstream', required('请输入代理地址')), whenMode('upstream', pattern(/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/, '填写 IP 或域名，不带协议和端口'))],
-    proxyPort: [whenMode('upstream', required('请输入代理端口')), whenMode('upstream', range(1, 65535, '端口要在 1 到 65535 之间'))],
     pageTitle: [required('请输入页面标题')],
   })
   const [first] = Object.keys(errors.value) as (keyof Form)[]
@@ -231,21 +206,14 @@ function check() {
 }
 
 function payload(): DesktopWriteRequest {
-  const { memoryGb, scope, clearProxyPassword, apply, retained, proxyPassword, cpuLimit, proxyPort, proxyHost, subscriptionUrl, proxyNode, userIds, hardwareKey, ...rest } = form
-  const upstream = mode.value === 'upstream'
-  const subscribed = mode.value === 'subscription'
+  const { memoryGb, apply, retained, cpuLimit, subscriptionUrl, userIds, hardwareKey, ...rest } = form
   return {
     ...rest,
     ...(hardwareKey === (props.row?.hardwareKey ?? '') ? {} : { hardwareKey }),
     memoryMb: Math.round(Number(memoryGb) * 1024),
     cpuLimit: cpuLimit ?? 0,
-    lanAccess: scope === 'lan',
-    proxyHost: upstream ? proxyHost : undefined,
-    proxyPort: upstream ? proxyPort ?? undefined : undefined,
-    subscriptionUrl: subscribed ? subscriptionUrl.trim() || undefined : undefined,
-    proxyNode: subscribed ? proxyNode : undefined,
-    // 不修改时不传，后端保持原密码
-    proxyPassword: clearProxyPassword ? '' : proxyPassword || undefined,
+    // 不修改时不传，后端保持原来的链接
+    subscriptionUrl: subscriptionUrl.trim() || undefined,
     userIds: usersChanged.value ? userIds.map(Number) : undefined,
     ...(editing.value ? {} : { start: apply, retained: retained || undefined }),
   }
@@ -326,49 +294,21 @@ async function submit() {
     </template>
 
     <template v-else-if="tab === 'network'">
-      <Field label="谁可以打开" group span>
-        <RadioGroup v-model="form.scope" :options="SCOPES" />
-      </Field>
       <Field label="虚拟网络" group span :hint="networkHint">
         <Select v-model="form.networkId" :options="networkOptions" />
       </Field>
-      <Field label="上网方式" group span :hint="MODE_HINTS[mode]">
-        <Segmented v-model="mode" label="上网方式" :options="MODES" />
+      <Field label="订阅链接" required span :error="errors.subscriptionUrl" :hint="urlHint">
+        <div class="desk-sub-link">
+          <TextInput v-model="form.subscriptionUrl" autocomplete="off" :maxlength="2048" :placeholder="row?.subscriptionHost ? '不修改' : 'https://'" :invalid="!!errors.subscriptionUrl" @keydown.enter.prevent="preview" />
+          <Button icon="refresh" :loading="reading" @click="preview">{{ reading ? '正在读取' : subscription ? '重新读取' : '读取节点' }}</Button>
+        </div>
       </Field>
-      <template v-if="mode === 'subscription'">
-        <Field label="订阅链接" required span :error="errors.subscriptionUrl" :hint="row?.subscriptionHost ? `已保存 ${row.subscriptionHost} 的链接，留空表示不修改` : '从机场复制的 Clash 或 V2Ray 订阅'">
-          <div class="desk-sub-link">
-            <TextInput v-model="form.subscriptionUrl" autocomplete="off" :maxlength="2048" :placeholder="row?.subscriptionHost ? '不修改' : 'https://'" :invalid="!!errors.subscriptionUrl" @keydown.enter.prevent="preview" />
-            <Button icon="refresh" :loading="reading" @click="preview">{{ reading ? '正在读取' : subscription ? '重新读取' : '读取节点' }}</Button>
-          </div>
-        </Field>
-        <Field label="节点" group span :hint="editing && running ? '只换节点时立即生效，不用重启桌面' : '节点断开时，自动选择会换到其他可用的节点'">
-          <Select v-model="form.proxyNode" :options="nodes" filterable empty-text="没有匹配的节点" />
-        </Field>
-        <p v-if="readError" class="desk-note is-danger span-2" role="alert"><Icon name="alert" :size="14" /><span>{{ readError }}</span></p>
-        <p v-else-if="reading" class="desk-note is-busy span-2" role="status"><span class="spinner" aria-hidden="true" /><span>正在读取订阅并测试各节点的延迟，最长约一分钟</span></p>
-        <SubscriptionStatus v-else-if="subscription" class="span-2" :view="subscription" />
-      </template>
-      <template v-else-if="mode === 'upstream'">
-        <Field label="代理协议" group span>
-          <Segmented v-model="form.proxyType" label="代理协议" :options="PROTOCOLS" />
-        </Field>
-        <Field label="代理地址" required :error="errors.proxyHost" hint="代理在本机时填 host.docker.internal">
-          <TextInput v-model="form.proxyHost" :invalid="!!errors.proxyHost" />
-        </Field>
-        <Field label="代理端口" required :error="errors.proxyPort">
-          <TextInput v-model="form.proxyPort" type="number" :invalid="!!errors.proxyPort" />
-        </Field>
-        <Field label="代理账号">
-          <TextInput v-model="form.proxyUsername" autocomplete="off" placeholder="不需要时留空" />
-        </Field>
-        <Field label="代理密码" :hint="row?.proxyPasswordSet ? '已设置，留空表示不修改' : undefined">
-          <TextInput v-model="form.proxyPassword" type="password" autocomplete="new-password" :disabled="form.clearProxyPassword" :placeholder="row?.proxyPasswordSet ? '不修改' : '不需要时留空'" />
-        </Field>
-        <Field v-if="row?.proxyPasswordSet" group span>
-          <Switch v-model="form.clearProxyPassword" label="清除已保存的代理密码" />
-        </Field>
-      </template>
+      <Field label="节点" group span :hint="editing && running ? '只换节点时立即生效，不用重启桌面' : '节点断开时，自动选择会换到其他可用的节点'">
+        <Select v-model="form.proxyNode" :options="nodes" filterable empty-text="没有匹配的节点" />
+      </Field>
+      <p v-if="readError" class="desk-note is-danger span-2" role="alert"><Icon name="alert" :size="14" /><span>{{ readError }}</span></p>
+      <p v-else-if="reading" class="desk-note is-busy span-2" role="status"><span class="spinner" aria-hidden="true" /><span>正在读取订阅并测试各节点的延迟，最长约一分钟</span></p>
+      <SubscriptionStatus v-else-if="subscription" class="span-2" :view="subscription" />
       <Field label="访问宿主机" group span hint="关闭时，桌面里的程序连不到这台电脑和局域网里的其他服务，更安全。使用 hostrun 等功能时需要打开。">
         <Switch v-model="form.hostAccess" :label="form.hostAccess ? '允许访问宿主机和局域网' : '已隔离'" />
       </Field>

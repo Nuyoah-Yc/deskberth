@@ -5,7 +5,6 @@ import com.scaffold.common.exception.BusinessException
 import com.scaffold.modules.desktop.domain.DesktopHardware
 import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.DesktopWriteRequest
-import com.scaffold.modules.desktop.domain.ProxyType
 import com.scaffold.modules.desktop.service.DesktopRules
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatCode
@@ -59,15 +58,15 @@ class DesktopRulesTest {
 
     @Test
     fun absentFieldsKeepTheirValuesAndBlankTextClearsOptionalOnes() {
-        val row = sampleInstance().apply { remark = "原备注"; proxyUsername = "u"; proxyPassword = "p"; cpuLimit = BigDecimal(2) }
+        val row = sampleInstance().apply { remark = "原备注"; allowedOrigins = "https://a.example.com"; cpuLimit = BigDecimal(2) }
 
         DesktopRules.merge(row, DesktopWriteRequest(memoryMb = 4096))
         assertThat(row.memoryMb).isEqualTo(4096)
-        assertThat(listOf(row.remark, row.proxyUsername, row.proxyPassword)).containsExactly("原备注", "u", "p")
+        assertThat(listOf(row.remark, row.allowedOrigins)).containsExactly("原备注", "https://a.example.com")
 
-        // 密码、主机名留空表示不变；备注、代理账号留空表示清空；CPU 用 0 清空
-        DesktopRules.merge(row, DesktopWriteRequest(remark = " ", proxyUsername = "", proxyPassword = "", loginPassword = "", hostname = "", cpuLimit = BigDecimal.ZERO))
-        assertThat(listOf(row.remark, row.proxyUsername, row.proxyPassword, row.cpuLimit)).containsOnlyNulls()
+        // 密码、主机名留空表示不变；备注、网页来源留空表示清空；CPU 用 0 清空
+        DesktopRules.merge(row, DesktopWriteRequest(remark = " ", allowedOrigins = "", loginPassword = "", hostname = "", cpuLimit = BigDecimal.ZERO))
+        assertThat(listOf(row.remark, row.allowedOrigins, row.cpuLimit)).containsOnlyNulls()
         assertThat(row.loginPassword).isEqualTo("sample-password-0001")
         assertThat(row.hostname).isEqualTo("sample-pc")
     }
@@ -83,18 +82,16 @@ class DesktopRulesTest {
             "CPU" to { cpuLimit = BigDecimal("0.1") },
             "登录密码" to { loginPassword = "too-short" },
             "登录账号" to { loginUser = "a:b" },
-            "代理地址" to { proxyHost = "bad host" },
-            "代理端口" to { proxyPort = 0 },
-            "代理类型" to { proxyType = "vmess" },
-            "没有订阅链接" to { proxyType = ProxyType.SUBSCRIPTION },
-            "节点名称" to { proxyType = ProxyType.SUBSCRIPTION; subscriptionUrl = "https://sub.example.com/a"; proxyNode = "换\n行" },
+            "没有订阅链接" to { subscriptionUrl = null },
+            "节点名称" to { proxyNode = "换\n行" },
             "来源" to { allowedOrigins = "javascript:alert(1)" },
             "数据卷" to { dataVolume = "D:/desktop/data" },
         )
         for ((label, change) in cases) {
             assertThatThrownBy { DesktopRules.validate(sampleInstance().apply(change)) }.describedAs(label).isInstanceOf(BusinessException::class.java)
         }
-        assertThatCode { DesktopRules.validate(sampleInstance().apply { proxyType = ProxyType.DIRECT; proxyHost = null; proxyPort = null }) }.doesNotThrowAnyException()
+        // 接入的桌面先保持原样，之后再填写订阅
+        assertThatCode { DesktopRules.validate(sampleInstance().apply { subscriptionUrl = null }, adopting = true) }.doesNotThrowAnyException()
     }
 
     @Test
@@ -110,7 +107,7 @@ class DesktopRulesTest {
 
     @Test
     fun changingTheSubscriptionResetsTheNode() {
-        val row = sampleInstance().apply { proxyType = ProxyType.SUBSCRIPTION; subscriptionUrl = "https://a.example.com/1"; proxyNode = "香港 01" }
+        val row = sampleInstance().apply { subscriptionUrl = "https://a.example.com/1"; proxyNode = "香港 01" }
 
         // 页面拿不到原来的链接，留空表示不变
         DesktopRules.merge(row, DesktopWriteRequest(subscriptionUrl = " "))
@@ -136,13 +133,10 @@ class DesktopRulesTest {
     }
 
     @Test
-    fun normalizesPathsAndLoopbackProxies() {
+    fun normalizesPaths() {
         assertThat(DesktopRules.normalizeSource("D:\\desktop\\data\\")).isEqualTo("D:/desktop/data")
         assertThat(DesktopRules.normalizeSource("/run/desktop/mnt/host/d/desktop/data")).isEqualTo("D:/desktop/data")
         assertThat(DesktopRules.normalizeSource("desktop_config")).isEqualTo("desktop_config")
-        assertThat(DesktopRules.normalizeProxyHost(" 127.0.0.1 ")).isEqualTo("host.docker.internal")
-        assertThat(DesktopRules.normalizeProxyHost("LOCALHOST")).isEqualTo("host.docker.internal")
-        assertThat(DesktopRules.normalizeProxyHost("192.168.1.10")).isEqualTo("192.168.1.10")
     }
 }
 
@@ -154,7 +148,6 @@ fun sampleInstance() = DesktopInstance().apply {
     timezone = "America/New_York"
     memoryMb = 6144
     loginPassword = "sample-password-0001"
-    proxyHost = "host.docker.internal"
-    proxyPort = 7890
+    subscriptionUrl = "https://sub.example.com/link?token=secret-token"
     dataVolume = "desktop_data_x"
 }

@@ -3,15 +3,6 @@ package com.scaffold.modules.desktop.domain
 import com.scaffold.modules.desktop.engine.isVolumeName
 import java.math.BigDecimal
 
-/** 上网方式的取值。 */
-object ProxyType {
-    const val SOCKS5 = "socks5"
-    const val HTTP = "http"
-    const val SUBSCRIPTION = "subscription"
-    const val DIRECT = "direct"
-    val ALL = listOf(SOCKS5, HTTP, SUBSCRIPTION, DIRECT)
-}
-
 /** 桌面内保存文件的目录。数据卷挂在 [HOME]，其余几个由桌面镜像链接到它下面的同名目录，如 /config/workspace/code。 */
 object MountTarget {
     const val HOME = "/config"
@@ -34,16 +25,11 @@ class DesktopInstance {
     var scale: Int = 1
     var memoryMb: Int = 0
     var cpuLimit: BigDecimal? = null
-    var lanAccess: Boolean = false
     var allowedOrigins: String? = null
     var loginUser: String = "desktop"
     var loginPassword: String = ""
     var keyringPassword: String? = null
-    var proxyType: String = ProxyType.SOCKS5
-    var proxyHost: String? = null
-    var proxyPort: Int? = null
-    var proxyUsername: String? = null
-    var proxyPassword: String? = null
+    /** 桌面只能通过订阅里的节点上网。为空的是接入的，或者从旧版升级来的桌面，填写之后才能启动。 */
     var subscriptionUrl: String? = null
     var proxyNode: String? = null
     var hostAccess: Boolean = false
@@ -63,12 +49,6 @@ class DesktopInstance {
     var networkIp: String? = null
     var networkMember: String? = null
     var networkIdentity: String? = null
-
-    /** 是否通过订阅里的节点上网；这样的桌面多一个代理容器。 */
-    val subscribed: Boolean get() = proxyType == ProxyType.SUBSCRIPTION
-
-    /** 使用 [proxyHost] 和 [proxyPort]；走订阅或直连的桌面里也存着这两项，但没有在用。 */
-    val usesUpstream: Boolean get() = proxyType == ProxyType.SOCKS5 || proxyType == ProxyType.HTTP
 
     /** 等待合并进数据卷的旧目录：桌面内路径 → 原来的数据卷名或宿主机目录。 */
     fun imports(): Map<String, String> = importSources.orEmpty().lines().filter { it.isNotBlank() }

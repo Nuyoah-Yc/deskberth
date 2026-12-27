@@ -43,11 +43,10 @@ scaffold:
   desktop:
     # 桌面备份的存放目录，每份备份一个子目录；含登录状态，请放在只有自己能访问的位置
     backup-dir: ${DESKTOP_BACKUP_DIR:./backups}
-    # 全部桌面共用的网页入口，即 compose.admin.yaml 的 entry 服务：容器标签 deskberth.entry 的值，以及映射到宿主机的两个端口
+    # 网站和全部桌面共用的入口，即 compose.admin.yaml 的 entry 服务：容器标签 deskberth.entry 的值，以及映射到宿主机的端口
     entry:
       id: ${DESKTOP_ENTRY:deskberth-admin}
-      port: ${DESKTOP_ENTRY_PORT:5443}
-      local-port: ${DESKTOP_ENTRY_LOCAL_PORT:5444}
+      port: ${DESKTOP_ENTRY_PORT:5173}
   alert:
     # 推送告警时直接连不上，就改走这个 HTTP 代理（主机:端口）；默认是 Docker Desktop 自带的代理，不存在时自动跳过
     proxy: ${ALERT_PROXY:http.docker.internal:3128}

@@ -1,7 +1,5 @@
 package com.scaffold.modules.desktop.service
 
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
 import com.scaffold.common.exception.BusinessException
 import com.scaffold.common.util.requireText
 import com.scaffold.common.util.trimToNull
@@ -10,7 +8,6 @@ import com.scaffold.modules.desktop.domain.DesktopAdoptRequest
 import com.scaffold.modules.desktop.domain.DesktopContainers
 import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.MountTarget
-import com.scaffold.modules.desktop.domain.ProxyType
 import com.scaffold.modules.desktop.domain.resolveStatus
 import com.scaffold.modules.desktop.engine.ContainerEngine
 import com.scaffold.modules.desktop.engine.ContainerSnapshot
@@ -30,7 +27,6 @@ class DesktopAdoption(
     private val mapper: DesktopMapper,
     private val monitor: DesktopMonitor,
     private val service: DesktopService,
-    private val objectMapper: ObjectMapper,
 ) {
 
     fun candidates(): List<Map<String, Any?>> = found().map { (project, containers) ->
@@ -68,8 +64,6 @@ class DesktopAdoption(
         val containers = found()[project] ?: throw BusinessException("没有找到可接入的桌面 $project，可能已经接入或被删除")
         val gateway = containers.gateway!!
         val desktop = containers.desktop!!
-        val notes = mutableListOf<String>()
-
         val row = DesktopInstance().apply {
             instanceKey = DesktopRules.randomKey()
             instanceName = trimToNull(request.name) ?: project
@@ -81,7 +75,6 @@ class DesktopAdoption(
             scale = desktop.env["GDK_SCALE"]?.toDoubleOrNull()?.toInt()?.coerceIn(1, 2) ?: 1
             memoryMb = (desktop.memoryBytes shr 20).toInt().takeIf { it > 0 } ?: 8192
             cpuLimit = desktop.nanoCpus.takeIf { it > 0 }?.let { BigDecimal(it).divide(BigDecimal(1_000_000_000), 2, RoundingMode.HALF_UP) }
-            lanAccess = lanAccess(gateway)
             // 启动脚本写入的本机地址带着原来的端口，改用统一入口后不再适用
             allowedOrigins = desktop.env["SELKIES_ALLOWED_ORIGINS"].orEmpty().split(",").map { it.trim() }
                 .filterNot { it.isEmpty() || LOCAL_ORIGIN.matches(it) }.joinToString(",").ifEmpty { null }
@@ -96,13 +89,15 @@ class DesktopAdoption(
             hostAccess = true
         }
         readSources(desktop, row)
-        readProxy(gateway, row, notes)
-        DesktopRules.validate(row)
+        DesktopRules.validate(row, adopting = true)
         service.requireUnique(row)
         row.appliedHash = monitor.fingerprint(row)
         mapper.insert(row, currentUsername())
         monitor.touch()
-        return mapOf("id" to row.id, "notes" to notes)
+        return mapOf("id" to row.id, "notes" to listOfNotNull(
+            "现在的上网方式保持不变，但后台只支持订阅。修改配置或重启之前，请先编辑桌面，填写订阅链接",
+            "这台桌面现在只能在本机打开。重启后改用统一的地址，能打开管理后台的设备就能打开它，仍然要输入登录密码".takeIf { !lanAccess(gateway) },
+        ))
     }
 
     /** 现在的挂载保持不变；以后重建容器时，其余目录合并进用户数据所在的数据卷。用户数据在宿主机目录时，合并进新的数据卷。 */
@@ -113,28 +108,6 @@ class DesktopAdoption(
         if (isVolumeName(home)) row.dataVolume = home else row.dataVolume = DesktopRules.volumeName(row.instanceKey)
         row.importSources = ((if (isVolumeName(home)) emptyList() else listOf(MountTarget.HOME to home)) + imports)
             .joinToString("\n") { (target, source) -> "$target=$source" }.ifEmpty { null }
-    }
-
-    private fun readProxy(gateway: ContainerSnapshot, row: DesktopInstance, notes: MutableList<String>) {
-        val outbound: JsonNode? = DesktopService.engineCall { engine.readFile(gateway.id, "/etc/sing-box/config.json") }
-            ?.let { runCatching { objectMapper.readTree(it) }.getOrNull() }
-            ?.path("outbounds")?.firstOrNull()
-        val type = outbound?.path("type")?.asText()
-        val host = outbound?.path("server")?.asText()?.takeIf { it.isNotEmpty() }
-        val port = outbound?.path("server_port")?.asInt()?.takeIf { it > 0 }
-        if (type !in setOf("socks", "http") || host == null || port == null) {
-            row.proxyType = ProxyType.SOCKS5
-            row.proxyHost = "host.docker.internal"
-            row.proxyPort = 7890
-            notes += "没能识别原来的网关配置，上游代理暂记为 host.docker.internal:7890，请核对后再重启桌面"
-            return
-        }
-        row.proxyType = if (type == "http") ProxyType.HTTP else ProxyType.SOCKS5
-        row.proxyHost = host
-        row.proxyPort = port
-        row.proxyUsername = trimToNull(outbound.path("username").asText(""))
-        row.proxyPassword = outbound.path("password").asText("").takeIf { it.isNotEmpty() }
-        if ('.' !in host) notes += "原来的上游代理 $host 只在 Compose 项目内可用，修改配置并重启桌面前，请先改成宿主机或局域网上的代理地址"
     }
 
     companion object {

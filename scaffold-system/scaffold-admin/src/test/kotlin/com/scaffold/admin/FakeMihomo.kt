@@ -1,6 +1,7 @@
 package com.scaffold.admin
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -16,6 +17,10 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     @Volatile
     var downloadFailure: String? = null
 
+    /** 不为空时，启动时能下载，之后更新订阅以此原因失败。 */
+    @Volatile
+    var updateFailure: String? = null
+
     /** 订阅自带的地址对照表。不为空时节点地址只是代号，代理的配置里有同样的对照表才连得上。 */
     @Volatile
     var hosts: Map<String, String> = emptyMap()
@@ -23,6 +28,14 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     /** 不接受新的配置，与真实的 mihomo 遇到写错的对照表时相同。 */
     @Volatile
     var refusesConfig = false
+
+    /** 订阅多久以前下载的；改大之后相当于一直没有更新成功。 */
+    @Volatile
+    var age: Duration = Duration.ZERO
+
+    /** 机场给出的到期时间。 */
+    @Volatile
+    var expiresAt: Instant = Instant.ofEpochSecond(4102444800)
 
     /** 重新测速时一直没有结果的节点。 */
     @Volatile
@@ -34,7 +47,9 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
         val testedAt: MutableMap<String, Instant> = ConcurrentHashMap(),
         /** 刚启动，第一次测速还查不到节点的域名，全部误判为连不上。 */
         @Volatile var misjudged: Boolean = false,
+        /** 下载到的订阅文件和下载时间。 */
         var subscription: String? = null,
+        var downloadedAt: Instant? = null,
         var hosts: Map<String, String> = emptyMap(),
     )
 
@@ -45,9 +60,12 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     fun reset() {
         nodes = NODES
         downloadFailure = null
+        updateFailure = null
         stuck = emptySet()
         hosts = emptyMap()
         refusesConfig = false
+        age = Duration.ZERO
+        expiresAt = Instant.ofEpochSecond(4102444800)
         states.clear()
     }
 
@@ -57,16 +75,29 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     fun start(container: String) {
         val state = states.computeIfAbsent(container) { State() }
         load(container, state, CONFIG)
-        if (downloadFailure == null) {
-            download(state)
-            state.misjudged = true
-        }
+        if (state.subscription == null && downloadFailure == null) download(state)
+        state.misjudged = true
+    }
+
+    /** 与真实的打包读取相同，连同下载时间一起取出；没有下载过时为空。 */
+    fun archive(container: String): String? = states[container]?.let { state -> state.subscription?.let { "${state.downloadedAt}\n$it" } }
+
+    /** 放入订阅文件；要等启动或重新加载配置之后才生效。 */
+    fun restore(container: String, archive: String) {
+        val state = states.computeIfAbsent(container) { State() }
+        state.downloadedAt = Instant.parse(archive.substringBefore('\n'))
+        state.subscription = archive.substringAfter('\n')
     }
 
     /** 下载到的订阅原文；从来没有下载成功时为空。 */
     fun subscription(container: String): String? = states[container]?.subscription
 
+    /** 启动或重新加载时，已经有订阅文件就直接使用。 */
     private fun load(container: String, state: State, path: String) {
+        state.subscription?.let { file ->
+            state.nodes = NAME.findAll(file).map { it.groupValues[1] }.toList()
+            test(state, state.nodes)
+        }
         state.hosts = json.readTree(file(container, path)).path("hosts").properties().associate { it.key to it.value.asText() }
     }
 
@@ -80,7 +111,7 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
             path == "/version" -> reply(200, mapOf("version" to "test"))
             method == "PUT" && path == "/configs" && refusesConfig -> reply(400, mapOf("message" to "there is a cycle in domain name mapping"))
             method == "PUT" && path == "/configs" -> reply(204).also { load(container, state, json.readTree(command[7])["path"].asText()) }
-            method == "PUT" && path == PROVIDER -> downloadFailure?.let { reply(503, mapOf("message" to it)) } ?: reply(204).also { download(state) }
+            method == "PUT" && path == PROVIDER -> (updateFailure ?: downloadFailure)?.let { reply(503, mapOf("message" to it)) } ?: reply(204).also { download(state) }
             path == PROVIDER -> reply(200, provider(state))
             path == "$PROVIDER/healthcheck" -> "".also { test(state, state.nodes - stuck) }
             method == "PUT" -> {
@@ -98,6 +129,7 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
         state.nodes = nodes.keys.toList()
         state.subscription = "proxies:\n" + state.nodes.joinToString("") { "  - {name: '$it', type: ss, server: node.airport.test, port: 443}\n" } +
             "hosts:\n  www.gstatic.com: 10.0.0.1\n" + hosts.entries.joinToString("") { "  '${it.key}': ${it.value}\n" }
+        state.downloadedAt = Instant.now()
         test(state, state.nodes)
     }
 
@@ -108,8 +140,8 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     }
 
     private fun provider(state: State) = mapOf(
-        "updatedAt" to if (state.nodes.isEmpty()) "0001-01-01T00:00:00Z" else "2026-12-26T00:00:00Z",
-        "subscriptionInfo" to mapOf("Upload" to 1, "Download" to 2, "Total" to 100, "Expire" to 4102444800),
+        "updatedAt" to (state.downloadedAt?.minus(age)?.toString() ?: "0001-01-01T00:00:00Z"),
+        "subscriptionInfo" to mapOf("Upload" to 1, "Download" to 2, "Total" to 100, "Expire" to expiresAt.epochSecond),
         "proxies" to state.nodes.map { mapOf("name" to it, "type" to "Vless", "history" to listOf(mapOf("time" to "${state.testedAt[it]}", "delay" to (delay(state, it) ?: 0)))) },
     )
 
@@ -122,6 +154,7 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     private companion object {
         const val PROVIDER = "/providers/proxies/subscription"
         const val CONFIG = "/root/.config/mihomo/config.yaml"
+        val NAME = Regex("name: '([^']*)'")
         val BUILT_IN = setOf("REJECT", "AUTO")
         val NODES = mapOf("🇭🇰 香港 01" to 80, "日本 02" to 120, "断开" to null)
     }

@@ -93,14 +93,8 @@ export function sparkPath(values: number[], max: number, size = 60) {
   return { line, area: `${line} L100,100 L${start.toFixed(2)},100 Z` }
 }
 
-type ProxyFields = Pick<DesktopRow, 'proxyType' | 'proxyHost' | 'proxyPort' | 'proxyNode'>
-
-/** 上网方式，用在卡片和列表里 */
-export function proxyText(row: ProxyFields) {
-  if (row.proxyType === 'direct') return '直连'
-  if (row.proxyType === 'subscription') return `订阅 · ${row.proxyNode ?? '自动选择'}`
-  return `${row.proxyHost}:${row.proxyPort}`
-}
+/** 上网用的节点，用在卡片和列表里 */
+export const nodeText = (row: Pick<DesktopRow, 'subscriptionHost' | 'proxyNode'>) => (row.subscriptionHost ? row.proxyNode ?? '自动选择' : '还没有订阅')
 
 export const delayText = (node: ProxyNode) => (node.delayMs !== null ? `${node.delayMs} ms` : node.tested ? '连不上' : '未测速')
 
@@ -125,7 +119,9 @@ const localTime = (iso: string) => {
 /** 订阅的概况；机场没有提供的内容不显示 */
 export function subscriptionFacts(view: SubscriptionView, now = Date.now()) {
   const usable = view.nodes.filter(node => node.delayMs !== null).length
-  const facts = [{ label: '节点', value: `${usable} 个可用 / 共 ${view.nodes.length} 个` }]
+  // 节点很多又大多连不上时，规定的时间内测不完，不能算成不可用
+  const untested = view.nodes.filter(node => !node.tested).length
+  const facts = [{ label: '节点', value: `${usable} 个可用 / 共 ${view.nodes.length} 个${untested ? `，${untested} 个还没测完` : ''}` }]
   if (view.usedBytes !== null) facts.push({ label: '流量', value: view.totalBytes ? `已用 ${formatSize(view.usedBytes)} / ${formatSize(view.totalBytes)}` : `已用 ${formatSize(view.usedBytes)}` })
   if (view.expiresAt) {
     const days = Math.ceil((Date.parse(view.expiresAt) - now) / 86_400_000)

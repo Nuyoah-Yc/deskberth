@@ -286,12 +286,17 @@ class FakeContainerEngine : ContainerEngine {
     override fun volumes(): Set<String> = volumes.keys.toSet()
 
     override fun openArchive(id: String, path: String): InputStream {
+        if (isMihomo(id)) return (mihomo.archive(id) ?: throw EngineException("读取 $path 失败")).byteInputStream()
         beforeArchive()
         val volume = helpers.getValue(id).single { it.target == path }.source
         return "$path=${volumes[volume].orEmpty()}".byteInputStream()
     }
 
     override fun extractArchive(id: String, directory: String, tar: InputStream) {
+        if (isMihomo(id)) {
+            check(directory == "/root/.config/mihomo") { "解压位置不对：$directory" }
+            return mihomo.restore(id, tar.readAllBytes().toString(Charsets.UTF_8))
+        }
         val (path, content) = GZIPInputStream(tar).readAllBytes().toString(Charsets.UTF_8).split("=", limit = 2)
         val expected = if (path == "/config") "/" else "/config" + path.substringBeforeLast('/')
         check(expected == directory) { "解压位置不对：$directory" }

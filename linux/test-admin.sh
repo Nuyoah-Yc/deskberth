@@ -19,7 +19,9 @@ case "$*" in
   "images -q --filter label=org.opencontainers.image.title=Deskberth") echo "${DESKTOP_IMAGE_ID:-}" ;;
   "compose -f compose.admin.yaml build") test "${BUILD_FAIL:-0}" = 0 && touch built ;;
   "compose -f compose.admin.yaml up -d --wait"|"compose -f compose.admin.yaml stop frontend backend redis postgres"|"compose -f compose.admin.yaml ps --all") ;;
-  "compose -f compose.admin.yaml port frontend 80") echo "${MAPPING:-0.0.0.0:5173}" ;;
+  "compose -f compose.admin.yaml port entry 80") echo "${MAPPING:-0.0.0.0:5173}" ;;
+  "compose -f compose.admin.yaml port frontend 80") echo "${OLD_MAPPING:-:0}" ;;
+  "compose -f compose.admin.yaml rm -sf frontend") ;;
   *" exec -T backend sh -c "*reset-admin-password) test "${STOPPED:-0}" = 0 && touch marked ;;
   "compose -f compose.admin.yaml restart backend") test -e marked && echo new-password > password ;;
   *" exec -T backend sh -c cat "*) cat password 2>/dev/null || true ;;
@@ -46,8 +48,11 @@ MAPPING=127.0.0.1:15173 DESKTOP_IMAGE_ID=abc run start
 grep -q 'http://127.0.0.1:15173' output
 if grep -q '局域网\|桌面镜像' output; then exit 1; fi
 test "$(grep -c ' build$' calls)" = 2
-run rebuild
+if grep -q ' rm ' calls; then exit 1; fi
+# 旧版的 frontend 还占着网页端口时，要先移除它再启动
+OLD_MAPPING=0.0.0.0:5173 run rebuild
 test "$(grep -c ' build$' calls)" = 3
+test "$(grep -A 1 ' rm -sf frontend$' calls | tail -n 1)" = 'compose -f compose.admin.yaml up -d --wait'
 run reset-password
 grep -q 'new-password' output
 STOPPED=1 reject reset-password

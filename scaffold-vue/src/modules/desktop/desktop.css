@@ -52,7 +52,14 @@
 .desk-note .spinner { flex: none; width: 13px; height: 13px; margin-top: 3px; }
 .desk-note.is-busy { color: var(--blue); background: var(--blue-soft); }
 .desk-note.is-info .icon { color: var(--blue); }
+.desk-note.is-warn .icon { color: var(--red-text); }
 .desk-note.is-danger { color: var(--red-text); background: var(--red-soft); }
+.desk-net { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--ink-soft); }
+.desk-net > .icon { flex: none; color: var(--blue); }
+.desk-net code { font-family: var(--font-mono); color: var(--ink); user-select: all; }
+.desk-net em { margin-left: auto; font-style: normal; white-space: nowrap; }
+.desk-net .is-good { color: var(--leaf-text); }
+.desk-net .is-bad { color: var(--red-text); }
 .desk-hint { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-soft); }
 .desk-ellipsis { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

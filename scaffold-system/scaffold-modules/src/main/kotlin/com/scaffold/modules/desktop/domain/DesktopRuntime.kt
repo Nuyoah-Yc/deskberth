@@ -35,7 +35,7 @@ enum class OperationKind(val status: DesktopStatus, val text: String) {
 /**
  * 一台桌面的容器；尚未创建的为 null。
  *
- * @property proxy 只有通过订阅上网的桌面才有
+ * @property proxy 订阅代理；接入的，或者从旧版升级来的桌面，重建之前没有
  * @property proxyMissing 现在的网关要用订阅代理，但它被删除了
  * @property network 连接虚拟网络；没有它桌面照常使用，所以不算在 [all] 里
  */
@@ -78,7 +78,7 @@ fun resolveStatus(containers: DesktopContainers): ResolvedStatus {
         containers.proxyMissing -> ResolvedStatus(DesktopStatus.ERROR, "订阅代理容器不存在，桌面无法联网，请重启桌面")
         proxy != null && !proxy.running -> ResolvedStatus(DesktopStatus.ERROR, "订阅代理已停止，桌面无法联网，请重启桌面")
         proxy?.health == "unhealthy" -> ResolvedStatus(DesktopStatus.ERROR, "订阅代理没有响应，请重启桌面")
-        gateway.health == "unhealthy" -> ResolvedStatus(DesktopStatus.ERROR, "网关未就绪，请检查上游代理配置")
+        gateway.health == "unhealthy" -> ResolvedStatus(DesktopStatus.ERROR, "网关没有响应，请重启桌面")
         desktop.health == "unhealthy" -> ResolvedStatus(DesktopStatus.ERROR, "桌面会话没有响应，可查看日志或重启桌面")
         gateway.healthy && desktop.healthy -> ResolvedStatus(DesktopStatus.RUNNING)
         else -> ResolvedStatus(DesktopStatus.STARTING, if (gateway.healthy) "等待桌面就绪" else "等待网关就绪")
@@ -89,10 +89,11 @@ fun resolveStatus(containers: DesktopContainers): ResolvedStatus {
  * 打开桌面网页的地址，由前端按自己所在的设备选择。
  *
  * @property path 网页路径，以斜杠开头和结尾
- * @property localPort 在 Docker 所在的电脑上用 HTTP 打开的端口，只监听 127.0.0.1
- * @property lanPort 从其他设备用 HTTPS 打开的端口；为空表示只能在本机打开
+ * @property localHost 在 Docker 所在的电脑上用 HTTP 打开时的主机名
+ * @property localPort 在 Docker 所在的电脑上用 HTTP 打开的端口
+ * @property lanPort 从其他设备用 HTTPS 打开的端口；为空的是接入后还没有重建过的桌面，只能在本机打开
  */
-data class DesktopEndpoint(val path: String, val localPort: Int, val lanPort: Int?)
+data class DesktopEndpoint(val path: String, val localHost: String, val localPort: Int, val lanPort: Int?)
 
 /** 桌面连接虚拟网络的情况。 */
 enum class NetworkState(@get:JsonValue val code: String) {
@@ -142,12 +143,12 @@ data class UsageView(
  *
  * @property step 正在执行的步骤，或处于等待、异常状态的原因
  * @property error 最近一次操作失败的原因
- * @property warning 不影响使用但需要留意的问题，如上游代理连不上
+ * @property warning 不影响使用但需要留意的问题，如节点连不上
  * @property pendingRestart 配置已修改，重启后才生效
  * @property imageOutdated 镜像已重新构建，重启后才使用新镜像
  * @property endpoint 访问地址；连不上 Docker 时为空
  * @property network 在虚拟网络里的地址；没有加入时为空
- * @property proxy 订阅代理的容器；用其他方式上网的桌面为空
+ * @property proxy 订阅代理的容器；还没有改用订阅的桌面为空
  */
 data class RuntimeView(
     val id: Long,

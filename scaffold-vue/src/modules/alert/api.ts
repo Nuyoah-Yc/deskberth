@@ -1,7 +1,7 @@
 import { httpClient, type PageResult, type QueryParams } from '@/api'
 
 /** 问题类型，与后端 AlertKind 一致 */
-export type AlertKind = 'engine' | 'desktop' | 'offline' | 'entry' | 'disk' | 'cache' | 'database'
+export type AlertKind = 'engine' | 'desktop' | 'offline' | 'subscription' | 'entry' | 'disk' | 'cache' | 'database'
 export type AlertChannel = 'none' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook'
 
 export interface AlertRow {

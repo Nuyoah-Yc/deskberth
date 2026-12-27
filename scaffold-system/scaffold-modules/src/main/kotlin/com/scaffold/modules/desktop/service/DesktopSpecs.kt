@@ -6,7 +6,6 @@ import com.scaffold.modules.desktop.domain.BLOCKED_NODE
 import com.scaffold.modules.desktop.domain.MAX_SUBSCRIPTION
 import com.scaffold.modules.desktop.domain.DesktopInstance
 import com.scaffold.modules.desktop.domain.MountTarget
-import com.scaffold.modules.desktop.domain.ProxyType
 import com.scaffold.modules.desktop.engine.ContainerFile
 import com.scaffold.modules.desktop.engine.ContainerSpec
 import com.scaffold.modules.desktop.engine.HealthSpec
@@ -20,20 +19,17 @@ import java.util.HexFormat
 
 const val LABEL_KEY = "deskberth.desktop.key"
 const val LABEL_ROLE = "deskberth.desktop.role"
-const val LABEL_SCOPE = "deskberth.desktop.scope"
 const val LABEL_HASH = "deskberth.desktop.hash"
 const val ROLE_GATEWAY = "gateway"
 const val ROLE_DESKTOP = "desktop"
 const val ROLE_NETWORK = "network"
 const val ROLE_PROXY = "proxy"
 
-/** 网关的上游是同一网络里的订阅代理。以容器为准，配置改了但还没有重启时，数据库里的上网方式说明不了这一点。 */
+/** 网关要经过同一网络里的订阅代理。旧版创建的网关没有这个标签，据此区分是代理被删了，还是本来就没有。 */
 const val LABEL_SUBSCRIBED = "deskberth.desktop.subscribed"
 
 /** 试读订阅的临时容器；后端中途退出时会留下，下次启动按这个标签清理。 */
 const val LABEL_PROBE = "deskberth.subscription.probe"
-const val SCOPE_LAN = "lan"
-const val SCOPE_LOCAL = "local"
 const val DMI_DIRECTORY = "/sys/devices/virtual/dmi/id"
 const val HARDWARE_IMAGE_LABEL = "deskberth.desktop.hardware"
 
@@ -44,11 +40,11 @@ private const val HARDWARE_PATH = "/etc/deskberth/hardware.json"
 private const val ZEROTIER_HOME = "/var/lib/zerotier-one"
 const val MIHOMO_CONFIG_PATH = "/root/.config/mihomo/config.yaml"
 
-/** mihomo 把下载到的订阅原样存在这里。 */
+/** mihomo 把下载到的订阅原样存在这里，文件时间就是下载时间；启动时已经有这个文件，就直接使用。 */
 const val SUBSCRIPTION_PATH = "/root/.config/mihomo/subscription.yaml"
 
 /** 订阅代理监听的端口。mihomo 的接口只监听容器自己的 127.0.0.1，见 [DesktopSubscriptions]。 */
-private const val PROXY_PORT = 7890
+const val PROXY_PORT = 7890
 const val PROXY_API_PORT = 9090
 
 /** 直接用 IP 访问的加密 DNS，避开宿主机代理软件的虚拟地址（fake-ip）；同时查询，取最先返回的结果。 */
@@ -68,9 +64,8 @@ private const val GATEWAY_MARK = 8228
 
 /**
  * 把数据库中的桌面配置换算成容器的创建参数：
- * 网关容器用 sing-box 的 TUN 接管全部流量并转发到上游代理；桌面容器共用网关的网络，自身没有任何额外能力。
- * 加入了虚拟网络的桌面另有一个容器负责连接，见 [network]。
- * 通过订阅上网时另有一个代理容器，用 mihomo 连接订阅里的节点，充当网关的上游代理。
+ * 网关容器用 sing-box 的 TUN 接管全部流量，交给代理容器；代理容器用 mihomo 连接订阅里的节点，这是桌面上网的唯一途径。
+ * 桌面容器共用网关的网络，自身没有任何额外能力。加入了虚拟网络的桌面另有一个容器负责连接，见 [network]。
  * 与根目录 `compose.yaml` 的做法一致，区别是配置来自数据库，且不挂载宿主机上的配置文件。
  */
 @Component
@@ -93,8 +88,6 @@ class DesktopSpecs {
     /** 桌面网页在统一入口下的路径。 */
     fun path(instance: DesktopInstance): String = "/${instance.instanceKey}/"
 
-    fun scope(instance: DesktopInstance): String = if (instance.lanAccess) SCOPE_LAN else SCOPE_LOCAL
-
     /** 不映射宿主机端口，网页由统一入口转发，见 [DesktopEntry]。 */
     fun gateway(instance: DesktopInstance, gatewayImage: String): ContainerSpec {
         val files = buildList {
@@ -112,10 +105,10 @@ class DesktopSpecs {
             image = gatewayImage,
             hostname = instance.hostname,
             entrypoint = listOf("/bin/sh", "-ec", script),
-            labels = labels(instance, ROLE_GATEWAY) + (LABEL_SCOPE to scope(instance)) + if (instance.subscribed) mapOf(LABEL_SUBSCRIBED to "true") else emptyMap(),
+            labels = labels(instance, ROLE_GATEWAY) + ("deskberth.desktop.scope" to "lan") + (LABEL_SUBSCRIBED to "true"),
             networkMode = networkName(instance),
-            // 局域网入口只认这个别名，见 entry/nginx.conf；「仅本机」的桌面没有它，从其他设备就打不开
-            aliases = if (instance.lanAccess) listOf("deskberth-${instance.instanceKey}-lan") else emptyList(),
+            // 这个别名和上面的 scope 标签以前用来区分「局域网」和「仅本机」，现在没有用处。去掉的话，已有的桌面都会提示需要重启
+            aliases = listOf("deskberth-${instance.instanceKey}-lan"),
             capAdd = listOf("NET_ADMIN"),
             devices = listOf("/dev/net/tun"),
             extraHosts = listOf("host.docker.internal:host-gateway"),
@@ -238,45 +231,28 @@ class DesktopSpecs {
         }
     }
 
-    /** sing-box 配置，结构与 `proxy/sing-box.json.example` 相同，出站换成数据库中的上游代理。 */
+    /**
+     * sing-box 配置，结构与 `proxy/sing-box.json.example` 相同，出站换成订阅代理。
+     * 改动会让所有桌面都提示需要重启，[fingerprint] 的测试据此把关。
+     */
     fun singBoxConfig(instance: DesktopInstance): String {
-        val direct = instance.proxyType == ProxyType.DIRECT
-        // 用其他方式上网时，配置要和原来逐字相同，否则升级后所有桌面都会提示需要重启
-        val subscribed = instance.subscribed
-        val outbound = if (direct) {
-            linkedMapOf<String, Any?>("type" to "direct", "tag" to UPSTREAM)
-        } else if (subscribed) {
-            linkedMapOf<String, Any?>(
-                "type" to "socks",
-                "tag" to UPSTREAM,
-                "server" to proxyName(instance),
-                "server_port" to PROXY_PORT,
-                "version" to "5",
-                // 代理容器重启后可能换 IP，每次都重新查询
-                "domain_resolver" to mapOf("server" to DOCKER_DNS, "disable_cache" to true),
-            )
-        } else {
-            linkedMapOf<String, Any?>(
-                "type" to if (instance.proxyType == ProxyType.HTTP) "http" else "socks",
-                "tag" to UPSTREAM,
-                "server" to instance.proxyHost,
-                "server_port" to instance.proxyPort,
-            ).apply {
-                if (instance.proxyType == ProxyType.SOCKS5) put("version", "5")
-                instance.proxyUsername?.takeIf { it.isNotEmpty() }?.let { put("username", it) }
-                instance.proxyPassword?.takeIf { it.isNotEmpty() }?.let { put("password", it) }
-            }
-        }
-        val remoteDns = linkedMapOf<String, Any?>("tag" to "remote", "type" to "https", "server" to "1.1.1.1")
-        // 直连出站没有任何选项时，sing-box 不允许 DNS 指定它
-        if (!direct) remoteDns["detour"] = UPSTREAM
+        val outbound = linkedMapOf<String, Any?>(
+            "type" to "socks",
+            "tag" to UPSTREAM,
+            "server" to proxyName(instance),
+            "server_port" to PROXY_PORT,
+            "version" to "5",
+            // 代理容器重启后可能换 IP，每次都重新查询
+            "domain_resolver" to mapOf("server" to DOCKER_DNS, "disable_cache" to true),
+        )
         val config = linkedMapOf(
             "log" to mapOf("level" to "warn", "timestamp" to true),
             "dns" to linkedMapOf(
-                "servers" to listOfNotNull(
-                    remoteDns, mapOf("tag" to "local", "type" to "local"),
+                "servers" to listOf(
+                    linkedMapOf("tag" to "remote", "type" to "https", "server" to "1.1.1.1", "detour" to UPSTREAM),
+                    mapOf("tag" to "local", "type" to "local"),
                     // 只有 Docker 自带的 DNS 认识容器名
-                    linkedMapOf("tag" to DOCKER_DNS, "type" to "udp", "server" to "127.0.0.11", "bind_interface" to "lo").takeIf { subscribed },
+                    linkedMapOf("tag" to DOCKER_DNS, "type" to "udp", "server" to "127.0.0.11", "bind_interface" to "lo"),
                 ),
                 "rules" to listOf(mapOf("domain" to listOf("host.docker.internal"), "server" to "local")),
                 "final" to "remote",
@@ -295,7 +271,7 @@ class DesktopSpecs {
                     "route_exclude_address" to listOf("127.0.0.0/8", "172.16.0.0/12", "192.168.65.0/24"),
                 )
             ),
-            "outbounds" to listOfNotNull(outbound, mapOf("type" to "direct", "tag" to LAN).takeIf { subscribed && instance.hostAccess }),
+            "outbounds" to listOfNotNull(outbound, mapOf("type" to "direct", "tag" to LAN).takeIf { instance.hostAccess }),
             "route" to linkedMapOf(
                 "auto_detect_interface" to true,
                 "default_mark" to GATEWAY_MARK,
@@ -303,10 +279,10 @@ class DesktopSpecs {
                 "rules" to buildList {
                     add(mapOf("action" to "sniff"))
                     add(mapOf("protocol" to "dns", "action" to "hijack-dns"))
-                    // 局域网地址会经上游代理绕回宿主机所在网络，与 nft 规则配合一起拦截
+                    // 与 nft 规则配合，一起拦截局域网地址
                     if (!instance.hostAccess) add(mapOf("ip_is_private" to true, "action" to "reject"))
-                    // 订阅的节点在公网上，到不了局域网，由网关直接连接
-                    else if (subscribed) add(mapOf("ip_is_private" to true, "outbound" to LAN))
+                    // 节点在公网上，到不了局域网，由网关直接连接
+                    else add(mapOf("ip_is_private" to true, "outbound" to LAN))
                 },
                 "final" to UPSTREAM,
             ),
@@ -361,6 +337,9 @@ class DesktopSpecs {
         return objectMapper.writeValueAsString(config)
     }
 
+    /** [mihomoConfig] 生成的配置 [config] 里的订阅链接。 */
+    fun linkOf(config: String): String = objectMapper.readTree(config).path("proxy-providers").path(SUBSCRIPTION).path("url").asText()
+
     /**
      * 把 [mihomoConfig] 生成的配置里的地址对照表换成 [hosts]，为空时去掉。
      * mihomo 查询节点的域名时不看 hosts，只有它自己的 DNS 才看，所以有对照表时让节点的域名都经过它自己查询。
@@ -380,10 +359,7 @@ class DesktopSpecs {
 
     /** 影响容器的全部配置的摘要：与容器创建时记录的不同，说明需要重建容器才能生效。 */
     fun fingerprint(instance: DesktopInstance, desktopImage: String, gatewayImage: String, proxyImage: String): String {
-        val specs = listOfNotNull(
-            gateway(instance, gatewayImage), desktop(instance, desktopImage, "gateway", maskDmi = false),
-            if (instance.subscribed) proxy(instance, proxyImage) else null,
-        )
+        val specs = listOf(gateway(instance, gatewayImage), desktop(instance, desktopImage, "gateway", maskDmi = false), proxy(instance, proxyImage))
         return digest(specs.toString())
     }
 

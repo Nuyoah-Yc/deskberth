@@ -13,16 +13,10 @@ import java.math.BigDecimal
  * @property scale 显示缩放倍率：1 或 2
  * @property memoryMb 内存上限（MB）
  * @property cpuLimit CPU 上限（核），0 表示不限制
- * @property lanAccess 是否允许局域网访问
  * @property allowedOrigins 允许的网页来源，多个用英文逗号分隔；空表示只接受同一地址打开的网页
  * @property loginUser 桌面网页登录账号
  * @property loginPassword 桌面网页登录密码；新增时留空自动生成，修改时留空表示不变
- * @property proxyType 上网方式：socks5、http、subscription、direct
- * @property proxyHost 上游代理地址
- * @property proxyPort 上游代理端口
- * @property proxyUsername 上游代理账号
- * @property proxyPassword 上游代理密码；修改时不传表示不变，空字符串表示清空
- * @property subscriptionUrl 订阅链接；修改时留空表示不变，换了链接而没有同时传 [proxyNode] 时改回自动选择
+ * @property subscriptionUrl 订阅链接，桌面通过其中的节点上网；修改时留空表示不变，换了链接而没有同时传 [proxyNode] 时改回自动选择
  * @property proxyNode 使用订阅里的哪个节点，空字符串表示自动选择
  * @property hostAccess 是否允许桌面访问宿主机与局域网
  * @property microphone 是否按需转发麦克风
@@ -42,15 +36,9 @@ data class DesktopWriteRequest(
     val scale: Int? = null,
     val memoryMb: Int? = null,
     val cpuLimit: BigDecimal? = null,
-    val lanAccess: Boolean? = null,
     val allowedOrigins: String? = null,
     val loginUser: String? = null,
     val loginPassword: String? = null,
-    val proxyType: String? = null,
-    val proxyHost: String? = null,
-    val proxyPort: Int? = null,
-    val proxyUsername: String? = null,
-    val proxyPassword: String? = null,
     val subscriptionUrl: String? = null,
     val proxyNode: String? = null,
     val hostAccess: Boolean? = null,

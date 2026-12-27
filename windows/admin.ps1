@@ -47,10 +47,16 @@ if ($needBuild) {
     if ($LASTEXITCODE -ne 0) { Fail '构建失败，请检查网络后重试，或查看上面的报错。' }
 }
 
+# 旧版的网页端口由 frontend 监听，现在归 entry。不先移除旧的，entry 会因为端口被占用而启动失败
+if ([string](docker @Compose port frontend 80 2>$null | Select-Object -First 1) -match ':[1-9]') {
+    docker @Compose rm -sf frontend
+    if ($LASTEXITCODE -ne 0) { Fail '无法移除旧版的 frontend 容器，请查看上面的 Docker 报错。' }
+}
+
 docker @Compose up -d --wait
 if ($LASTEXITCODE -ne 0) { Fail '管理后台启动失败，请用 docker compose -f compose.admin.yaml logs backend 查看原因。' }
 
-$address = [string](docker @Compose port frontend 80 | Select-Object -First 1)
+$address = [string](docker @Compose port entry 80 | Select-Object -First 1)
 if ($address -notmatch '^(.+):([0-9]+)$') { Fail '无法读取管理后台的端口，请检查 docker compose -f compose.admin.yaml ps。' }
 $bind = $Matches[1]; $port = $Matches[2]
 $url = "http://127.0.0.1:$port"

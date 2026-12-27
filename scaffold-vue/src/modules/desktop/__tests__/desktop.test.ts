@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSseParser } from '../utils/sse.ts'
 import { desktopAddress, networkAddress, withLogin } from '../utils/address.ts'
-import { allowedActions, formatUptime, myActions, nodeOptions, proxyText, pushSample, readableLogs, sparkPath, STATUS, subscriptionFacts } from '../utils/format.ts'
+import { allowedActions, formatUptime, myActions, nodeOptions, nodeText, pushSample, readableLogs, sparkPath, STATUS, subscriptionFacts } from '../utils/format.ts'
 
 test('sse parser joins chunks, skips heartbeats and keeps partial events', () => {
   const feed = createSseParser()
@@ -13,15 +13,25 @@ test('sse parser joins chunks, skips heartbeats and keeps partial events', () =>
 })
 
 test('desktop address follows where the console is opened from', () => {
-  const lan = { path: '/0123456789ab/', localPort: 5444, lanPort: 5443 }
-  assert.deepEqual(desktopAddress(lan, 'localhost'), { url: 'http://127.0.0.1:5444/0123456789ab/', reachable: true })
-  assert.deepEqual(desktopAddress(lan, '192.168.1.5'), { url: 'https://192.168.1.5:5443/0123456789ab/', reachable: true })
-  // 仅本机的桌面，以及没有 HTTPS 端口的旧桌面，从其他设备打不开，不能给出一个会黑屏的 HTTP 地址
-  const local = { ...lan, lanPort: null }
-  assert.equal(desktopAddress(local, '127.0.0.1').reachable, true)
-  assert.equal(desktopAddress(local, '192.168.1.5').reachable, false)
-  // 还没有重建的旧桌面仍用自己的端口
-  assert.equal(desktopAddress({ path: '/', localPort: 3000, lanPort: 3001 }, '192.168.1.5').url, 'https://192.168.1.5:3001/')
+  const chrome = 'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36'
+  const safari = 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15'
+  const desktop = { path: '/0123456789ab/', localHost: 'desktop.localhost', localPort: 5173, lanPort: 5173 }
+  // 和网站同一个端口，但协议或主机名必须不同，否则桌面里的网页能读到后台的登录状态
+  for (const [host, agent, url] of [
+    ['127.0.0.1', chrome, 'http://desktop.localhost:5173/0123456789ab/'],
+    ['localhost', 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', 'http://desktop.localhost:5173/0123456789ab/'],
+    ['localhost', safari, 'https://127.0.0.1:5173/0123456789ab/'],
+    ['192.168.1.5', chrome, 'https://192.168.1.5:5173/0123456789ab/'],
+    ['192.168.1.5', safari, 'https://192.168.1.5:5173/0123456789ab/'],
+  ]) {
+    assert.deepEqual(desktopAddress(desktop, host, agent), { url, reachable: true })
+    assert.notEqual(new URL(url).origin, `http://${host}:5173`)
+  }
+  // 接入后还没有重建的旧桌面仍用自己的端口；没有 HTTPS 端口时，不能给出一个会黑屏的 HTTP 地址
+  const adopted = { path: '/', localHost: '127.0.0.1', localPort: 3000, lanPort: null }
+  assert.deepEqual(desktopAddress(adopted, '127.0.0.1', safari), { url: 'http://127.0.0.1:3000/', reachable: true })
+  assert.equal(desktopAddress(adopted, '192.168.1.5', chrome).reachable, false)
+  assert.equal(desktopAddress({ ...adopted, lanPort: 3001 }, '192.168.1.5', chrome).url, 'https://192.168.1.5:3001/')
 })
 
 test('desktop address in the virtual network uses its own https port', () => {
@@ -71,13 +81,15 @@ test('nodes are listed from fastest to unreachable, automatic first', () => {
 
 test('subscription facts leave out what the provider does not tell', () => {
   const now = Date.parse('2026-12-26T00:00:00Z')
-  const empty = { nodes: [], current: null, updatedAt: null, usedBytes: null, totalBytes: null, expiresAt: null, problem: null, untested: 0 }
+  const empty = { nodes: [], current: null, updatedAt: null, usedBytes: null, totalBytes: null, expiresAt: null, problem: null, notice: null, untested: 0 }
   assert.deepEqual(subscriptionFacts(empty, now), [{ label: '节点', value: '0 个可用 / 共 0 个' }])
 
   const nodes = [{ name: 'a', type: 'Vless', delayMs: 40, tested: true }, { name: 'b', type: 'Vless', delayMs: null, tested: true }]
   const full = { ...empty, nodes, usedBytes: 1024 ** 3, totalBytes: 100 * 1024 ** 3, expiresAt: '2027-01-05T00:00:00Z', updatedAt: '2026-12-26T00:00:00Z' }
   const facts = Object.fromEntries(subscriptionFacts(full, now).map(item => [item.label, item.value]))
   assert.equal(facts['节点'], '1 个可用 / 共 2 个')
+  const unfinished = { ...full, nodes: [...nodes, { name: 'c', type: 'Vless', delayMs: null, tested: false }] }
+  assert.equal(subscriptionFacts(unfinished, now)[0].value, '1 个可用 / 共 3 个，1 个还没测完')
   assert.match(facts['流量'], /^已用 1(\.0+)? GB \/ 100(\.0+)? GB$/)
   assert.match(facts['到期'], /^2027-01-0\d（还有 10 天）$/)
   assert.match(facts['更新'], /^2026-12-2\d \d\d:\d\d$/)
@@ -85,11 +97,10 @@ test('subscription facts leave out what the provider does not tell', () => {
 })
 
 test('how a desktop goes online fits in one line', () => {
-  const row = { proxyType: 'socks5' as const, proxyHost: 'host.docker.internal', proxyPort: 7890, proxyNode: null }
-  assert.equal(proxyText(row), 'host.docker.internal:7890')
-  assert.equal(proxyText({ ...row, proxyType: 'direct' }), '直连')
-  assert.equal(proxyText({ ...row, proxyType: 'subscription' }), '订阅 · 自动选择')
-  assert.equal(proxyText({ ...row, proxyType: 'subscription', proxyNode: '香港 01' }), '订阅 · 香港 01')
+  const row = { subscriptionHost: 'sub.example.com', proxyNode: null }
+  assert.equal(nodeText(row), '自动选择')
+  assert.equal(nodeText({ ...row, proxyNode: '香港 01' }), '香港 01')
+  assert.equal(nodeText({ ...row, subscriptionHost: null }), '还没有订阅')
 })
 
 test('uptime keeps two units', () => {

@@ -6,10 +6,12 @@ import com.scaffold.modules.desktop.domain.ProxyNode
 import com.scaffold.modules.desktop.domain.SubscriptionView
 import com.scaffold.modules.desktop.domain.nodeHosts
 import com.scaffold.modules.desktop.domain.subscriptionFailure
+import com.scaffold.modules.desktop.domain.subscriptionNotice
 import com.scaffold.modules.desktop.domain.subscriptionOf
 import com.scaffold.modules.desktop.domain.subscriptionProblem
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import java.time.Duration
 import java.time.Instant
 
 class SubscriptionsTest {
@@ -51,7 +53,7 @@ class SubscriptionsTest {
         val bad = ProxyNode("坏", "Vless", null, true)
         val fresh = ProxyNode("新", "Vless", null, false)
         val view = SubscriptionView(listOf(good, bad, fresh))
-        fun problem(view: SubscriptionView, wanted: String? = null, selected: String? = wanted) = subscriptionProblem(view, wanted, selected, now)
+        fun problem(view: SubscriptionView, wanted: String? = null, selected: String? = wanted) = subscriptionProblem(view, wanted, selected, null, now)
 
         assertThat(problem(view)).isNull()
         assertThat(problem(view, "好")).isNull()
@@ -63,11 +65,36 @@ class SubscriptionsTest {
         assertThat(problem(view, "好", null)).contains("还没有生效")
         assertThat(problem(view, "好", BLOCKED_NODE)).contains("还没有生效")
         assertThat(problem(view, null, BLOCKED_NODE)).contains("自动选择还没有生效")
-        assertThat(problem(SubscriptionView(emptyList()))).contains("还没有读到节点")
+        assertThat(problem(SubscriptionView(emptyList()))).isEqualTo("还没有读到节点，请点「更新订阅」查看原因")
+        assertThat(subscriptionProblem(SubscriptionView(emptyList()), null, null, "订阅服务器返回 401", now)).isEqualTo("还没有读到节点：订阅服务器返回 401")
         assertThat(problem(SubscriptionView(listOf(bad)))).isEqualTo("全部节点都连不上")
         assertThat(problem(view.copy(usedBytes = 10, totalBytes = 10))).contains("流量已用完")
         assertThat(problem(view.copy(expiresAt = now.minusSeconds(1)), "坏")).isEqualTo("订阅已到期")
         assertThat(problem(view.copy(usedBytes = 9, totalBytes = 10, expiresAt = now.plusSeconds(1)))).isNull()
+    }
+
+    /** 订阅是桌面上网的唯一途径，断网之前就要提醒；已经到期或用完的由 [subscriptionProblem] 说明，不重复。 */
+    @Test
+    fun warnsBeforeTheSubscriptionStopsWorking() {
+        val gb = 1L shl 30
+        val view = SubscriptionView(listOf(ProxyNode("好", "Vless", 50, true)), updatedAt = now.minusSeconds(60), usedBytes = 10 * gb, totalBytes = 100 * gb, expiresAt = now.plus(Duration.ofDays(30)))
+        fun notice(view: SubscriptionView, failure: String? = null) = subscriptionNotice(view, failure, now)
+
+        assertThat(notice(view)).isNull()
+        assertThat(notice(view.copy(expiresAt = null, totalBytes = null, usedBytes = null))).isNull()
+        assertThat(notice(view.copy(expiresAt = now.plus(Duration.ofDays(3))))).isNull()
+        assertThat(notice(view.copy(expiresAt = now.plus(Duration.ofHours(71))))).contains("3 天内到期")
+        assertThat(notice(view.copy(expiresAt = now.plus(Duration.ofHours(1))))).contains("1 天内到期")
+        assertThat(notice(view.copy(usedBytes = 90 * gb))).isNull()
+        assertThat(notice(view.copy(usedBytes = 95 * gb))).isEqualTo("订阅的流量只剩 5.0 GB")
+        assertThat(notice(view.copy(usedBytes = 100 * gb - (300L shl 20)))).isEqualTo("订阅的流量只剩 300 MB")
+        assertThat(notice(view.copy(usedBytes = 100 * gb))).isNull()
+        assertThat(notice(view.copy(expiresAt = now.minusSeconds(1)))).isNull()
+
+        // 只有过了自动更新的时间还没成功才提醒，手动更新偶尔失败不算
+        assertThat(notice(view, "连不上")).isNull()
+        assertThat(notice(view.copy(updatedAt = now.minus(Duration.ofHours(14))))).isNull()
+        assertThat(notice(view.copy(updatedAt = now.minus(Duration.ofHours(14))), "连不上")).contains("自动更新失败：连不上", "上次下载的节点")
     }
 
     @Test
@@ -98,6 +125,7 @@ class SubscriptionsTest {
             """Get "https://sub.example.com/s?token=secret": tls: failed to verify certificate: x509: certificate signed by unknown authority""" to "证书无效",
             """Get "https://sub.example.com/s?token=secret": all DNS requests failed, first error: couldn't find ip""" to "找不到订阅服务器",
             """Get "https://sub.example.com/s?token=secret": context deadline exceeded""" to "连不上订阅服务器",
+            """Get "https://sub.example.com/convert/dns/clash.yaml?token=secret": EOF""" to "连不上订阅服务器",
             null to "连不上订阅服务器",
         )
 

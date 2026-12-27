@@ -4,9 +4,6 @@ import type { DesktopEndpoint } from './utils/address'
 /** 桌面的整体状态，与后端 DesktopStatus 一致 */
 export type DesktopStatus = 'not_created' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error' | 'removing' | 'backing_up' | 'restoring' | 'unknown'
 
-/** 上网方式；socks5 和 http 在页面上合称「上游代理」 */
-export type ProxyType = 'socks5' | 'http' | 'subscription' | 'direct'
-
 /** 订阅里的节点；tested 为 true 而没有延迟表示连不上 */
 export interface ProxyNode {
   name: string
@@ -25,8 +22,10 @@ export interface SubscriptionView {
   usedBytes: number | null
   totalBytes: number | null
   expiresAt: string | null
-  /** 需要处理的问题 */
+  /** 正在影响上网，需要处理的问题 */
   problem: string | null
+  /** 现在还能用，但要尽早处理的事，如快到期 */
+  notice: string | null
   /** 重新测速时，到时间还没有新结果的节点数；它们的延迟是上次的 */
   untested: number
 }
@@ -82,7 +81,7 @@ export interface RuntimeView {
   network: DesktopNetwork | null
   gateway: ContainerView | null
   desktop: ContainerView | null
-  /** 订阅代理；用其他方式上网时为空 */
+  /** 订阅代理；还没有改用订阅的桌面为空 */
   proxy: ContainerView | null
   usage: UsageView | null
 }
@@ -125,16 +124,9 @@ export interface DesktopRow {
   memoryMb: number
   /** CPU 上限（核），为空不限制 */
   cpuLimit: number | null
-  /** 是否允许局域网访问 */
-  lanAccess: boolean
   allowedOrigins: string | null
   loginUser: string
-  proxyType: ProxyType
-  proxyHost: string | null
-  proxyPort: number | null
-  proxyUsername: string | null
-  proxyPasswordSet: boolean
-  /** 订阅链接的域名；完整链接相当于密码，后端不返回 */
+  /** 订阅链接的域名；完整链接相当于密码，后端不返回。为空的是接入的，或者从旧版升级来的桌面，填写之后才能启动 */
   subscriptionHost: string | null
   /** 选定的节点，为空表示自动选择 */
   proxyNode: string | null
@@ -170,17 +162,11 @@ export interface DesktopWriteRequest {
   memoryMb?: number
   /** 0 表示不限制 */
   cpuLimit?: number
-  lanAccess?: boolean
   allowedOrigins?: string
   loginUser?: string
   /** 新增时留空自动生成，修改时留空表示不变 */
   loginPassword?: string
-  proxyType?: ProxyType
-  proxyHost?: string
-  proxyPort?: number
-  proxyUsername?: string
-  proxyPassword?: string
-  /** 修改时不传表示不变 */
+  /** 修改时不传表示不变；桌面在运行时先下载，成功后立即换用 */
   subscriptionUrl?: string
   /** 空字符串表示自动选择；桌面在运行时立即切换，不用重启 */
   proxyNode?: string
@@ -212,9 +198,6 @@ export interface DesktopOptions {
     timezone: string
     scale: number
     memoryMb: number
-    proxyType: ProxyType
-    proxyHost: string | null
-    proxyPort: number | null
     networkId: string | null
   }
 }

@@ -64,14 +64,14 @@ class MyDesktopApiTest {
     @Suppress("UNCHECKED_CAST")
     fun assignedUserOperatesTheDesktopWithoutAnyRole() {
         val user = user()
-        val id = create("name" to "设计组", "remark" to "只给管理员看的备注", "proxyHost" to "secret-proxy.example", "userIds" to listOf(user.id), "start" to true)
+        val id = create("name" to "设计组", "remark" to "只给管理员看的备注", "subscriptionUrl" to "https://secret-airport.example/link", "userIds" to listOf(user.id), "start" to true)
         await(id, "running")
 
         val mine = mine(user).single()
         assertThat(mine).containsEntry("name", "设计组").containsEntry("status", "running").containsEntry("problem", null)
-        assertThat(mine["endpoint"] as JsonMap).containsEntry("localPort", 5444)
+        assertThat(mine["endpoint"] as JsonMap).containsEntry("localPort", 5173)
         val text = restTemplate.exchange("/api/my/desktops", HttpMethod.GET, HttpEntity<Any>(user.headers), String::class.java).body!!
-        assertThat(text).doesNotContain("secret-proxy", "备注", "deskberth-desktop", "desktop_data_", "-gateway", "oginPassword")
+        assertThat(text).doesNotContain("secret-airport", "sub.example.com", "备注", "deskberth-desktop", "desktop_data_", "-gateway", "oginPassword")
 
         assertThat(dataOf(call(user, id, "connection").body)["loginPassword"] as String).hasSize(24)
         val screen = restTemplate.exchange("/api/my/desktops/$id/screen", HttpMethod.GET, HttpEntity<Any>(user.headers), ByteArray::class.java)
@@ -194,7 +194,7 @@ class MyDesktopApiTest {
     fun assigningNeedsItsOwnPermissionAndStaysWithinTheDataScope() {
         val outsider = user(dept = 11)
         val editor = user("DEPT", "desktop:instance:list", "desktop:instance:add", "desktop:instance:edit")
-        val body = mapOf("name" to "部门的", "userIds" to listOf(editor.id))
+        val body = mapOf("name" to "部门的", "subscriptionUrl" to "https://sub.example.com/a", "userIds" to listOf(editor.id))
         assertThat(message("/api/desktop/instances", HttpMethod.POST, body, editor)).isEqualTo("没有分配使用人的权限")
         assertThat(dataOf(restTemplate.getJson("/api/desktop/instances/options", editor.headers).body)["users"]).isNull()
 
@@ -243,7 +243,7 @@ class MyDesktopApiTest {
         restTemplate.exchangeJson(path, method, body, user.headers).body!!["message"] as String
 
     private fun create(vararg fields: Pair<String, Any?>): Long {
-        val response = restTemplate.exchangeJson("/api/desktop/instances", HttpMethod.POST, mapOf(*fields), admin)
+        val response = restTemplate.exchangeJson("/api/desktop/instances", HttpMethod.POST, mapOf("subscriptionUrl" to "https://sub.example.com/a") + fields, admin)
         assertThat(response.statusCode).describedAs("${response.body}").isEqualTo(HttpStatus.OK)
         return idOf(response.body)
     }

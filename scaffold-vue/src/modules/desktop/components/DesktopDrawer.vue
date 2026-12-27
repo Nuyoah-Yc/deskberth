@@ -10,7 +10,7 @@ import { desktopApi, type ContainerView, type DesktopConnection, type DesktopRow
 import type { UsageHistory } from '../runtime'
 import { openDesktop, openOverNetwork, operate } from '../actions'
 import { desktopAddress, networkAddress } from '../utils/address'
-import { allowedActions, formatGb, formatRate, formatUptime, NETWORK_STATE, proxyText, readableLogs, STATUS, userNames } from '../utils/format'
+import { allowedActions, formatGb, formatRate, formatUptime, NETWORK_STATE, nodeText, readableLogs, STATUS, userNames } from '../utils/format'
 import DesktopBackups from './DesktopBackups.vue'
 import DesktopScreen from './DesktopScreen.vue'
 import DesktopSubscription from './DesktopSubscription.vue'
@@ -123,11 +123,6 @@ const STATE: Record<string, string> = { running: '运行中', exited: '已停止
 const describe = (item: ContainerView | null | undefined) =>
   (item ? [STATE[item.state] ?? item.state, item.health && item.state === 'running' && HEALTH[item.health]].filter(Boolean).join(' · ') : '未创建')
 
-const proxyDetail = (row: DesktopRow) => {
-  if (row.proxyType === 'direct') return '直连，不使用代理'
-  if (row.proxyType === 'subscription') return `${proxyText(row)}（${row.subscriptionHost}）`
-  return `${row.proxyType}://${row.proxyUsername ? `${row.proxyUsername}@` : ''}${proxyText(row)}`
-}
 const config = computed(() => {
   const row = shown.value
   if (!row) return []
@@ -137,9 +132,8 @@ const config = computed(() => {
     { label: '主机名', value: row.hostname },
     { label: '时区', value: row.timezone },
     { label: '内存 / CPU 上限', value: `${row.memoryMb / 1024} GB / ${row.cpuLimit ? `${row.cpuLimit} 核` : '不限制'}` },
-    { label: '访问范围', value: row.lanAccess ? '局域网' : '仅本机' },
     { label: '虚拟网络', value: row.networkId ? `${row.networkIp}\n网络 ID ${row.networkId}` : '没有加入' },
-    { label: '上网方式', value: proxyDetail(row) },
+    { label: '订阅', value: row.subscriptionHost ? `${row.subscriptionHost} · ${nodeText(row)}` : '还没有填写，填写之后才能启动' },
     { label: '访问宿主机', value: row.hostAccess ? '允许' : '已隔离' },
     { label: '显示缩放', value: `${row.scale} 倍` },
     { label: '设备转发', value: [row.microphone && '麦克风', row.webcam && '摄像头'].filter(Boolean).join('、') || '关闭' },
@@ -179,7 +173,7 @@ const config = computed(() => {
           <LiveTrace label="网络" :value="`↓ ${formatRate(usage.rxRate)}  ↑ ${formatRate(usage.txRate)}`" :values="history?.rx ?? []" :secondary="history?.tx ?? []" />
         </div>
 
-        <DesktopSubscription v-if="status === 'running' && runtime?.proxy && shown.proxyType === 'subscription'" :key="shown.id" :row="shown" @changed="emit('changed')" />
+        <DesktopSubscription v-if="status === 'running' && runtime?.proxy && shown.subscriptionHost" :key="shown.id" :row="shown" @changed="emit('changed')" />
 
         <div class="kv-grid">
           <div class="kv"><div class="kv-label">桌面容器</div><div class="kv-value">{{ describe(runtime?.desktop) }}</div></div>
@@ -198,7 +192,10 @@ const config = computed(() => {
           <div v-if="runtime?.network" class="kv span-2">
             <div class="kv-label">虚拟网络</div>
             <div class="kv-value desk-inline">
-              <span :class="{ 'is-good': runtime.network.state === 'connected', 'is-bad': runtime.network.state === 'failed' }">{{ NETWORK_STATE[runtime.network.state] }}</span>
+              <span class="desk-inline">
+                <strong class="tnum">{{ runtime.network.ip }}</strong>
+                <span :class="{ 'is-good': runtime.network.state === 'connected', 'is-bad': runtime.network.state === 'failed' }">{{ NETWORK_STATE[runtime.network.state] }}</span>
+              </span>
               <span class="desk-inline">
                 <Button variant="text" size="sm" icon="copy" @click="copy(networkAddress(runtime.network), '地址')">复制地址</Button>
                 <PermissionButton v-if="can.open && runtime.network.state === 'connected'" perm="desktop:instance:connect" variant="text" size="sm" icon="external" @click="openOverNetwork(shown.id, runtime.network, desktopApi.connection)">打开</PermissionButton>

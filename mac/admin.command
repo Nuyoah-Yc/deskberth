@@ -9,7 +9,7 @@ export BUILD_PROXY="${BUILD_PROXY-http://http.docker.internal:3128}"
 bash linux/admin.sh "$@" || fail "操作没有完成，请查看上面的说明"
 case "${1:-start}" in
   start|rebuild|reset-password)
-    port="$(docker compose -f compose.admin.yaml port frontend 80 2>/dev/null | head -n 1)"
+    port="$(docker compose -f compose.admin.yaml port entry 80 2>/dev/null | head -n 1)"
     [ "${NO_BROWSER:-0}" = 1 ] || open "http://127.0.0.1:${port##*:}"
     ;;
 esac
