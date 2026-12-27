@@ -127,11 +127,13 @@ class DesktopService(
     @DataScope
     fun stream(): SseEmitter = monitor.stream(DataScopeContext.current())
 
-    /** 新增表单的默认值、所用镜像和可以继续使用的旧数据；代理沿用最近一台可见的桌面，没有时取参数配置。 */
+    /** 新增表单的默认值、所用镜像和可以继续使用的旧数据；代理沿用最近一台使用上游代理的可见桌面，没有时取参数配置。 */
     @DataScope
     fun options(): Map<String, Any?> {
         val visible = mapper.selectVisibleIds(DataScopeContext.current()).toSet()
-        val latest = mapper.selectAll().lastOrNull { it.id in visible }
+        val desktops = mapper.selectAll().filter { it.id in visible }
+        val latest = desktops.lastOrNull()
+        val upstream = desktops.lastOrNull { it.usesUpstream }
         val image = monitor.desktopImage()
         // 知道网络 ID 就能申请加入，所以只告诉能新增或编辑桌面的人
         val choices = if (mayConfigure()) networks.choices() else null
@@ -149,8 +151,8 @@ class DesktopService(
                 "scale" to (latest?.scale ?: 1),
                 "memoryMb" to params.int("desktop.memory.default", 6144),
                 "proxyType" to (latest?.proxyType ?: ProxyType.SOCKS5),
-                "proxyHost" to (latest?.proxyHost ?: params.text("desktop.proxy.host") ?: "host.docker.internal"),
-                "proxyPort" to (latest?.proxyPort ?: params.int("desktop.proxy.port", 7890)),
+                "proxyHost" to (upstream?.proxyHost ?: params.text("desktop.proxy.host") ?: "host.docker.internal"),
+                "proxyPort" to (upstream?.proxyPort ?: params.int("desktop.proxy.port", 7890)),
                 // 有网络就默认加入：沿用最近一台桌面的，没有时用第一个
                 "networkId" to (choices?.firstOrNull { it.id == latest?.networkId } ?: choices?.firstOrNull())?.id,
             ),

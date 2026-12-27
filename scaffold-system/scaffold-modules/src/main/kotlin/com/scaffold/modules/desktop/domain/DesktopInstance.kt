@@ -67,6 +67,9 @@ class DesktopInstance {
     /** 是否通过订阅里的节点上网；这样的桌面多一个代理容器。 */
     val subscribed: Boolean get() = proxyType == ProxyType.SUBSCRIPTION
 
+    /** 使用 [proxyHost] 和 [proxyPort]；走订阅或直连的桌面里也存着这两项，但没有在用。 */
+    val usesUpstream: Boolean get() = proxyType == ProxyType.SOCKS5 || proxyType == ProxyType.HTTP
+
     /** 等待合并进数据卷的旧目录：桌面内路径 → 原来的数据卷名或宿主机目录。 */
     fun imports(): Map<String, String> = importSources.orEmpty().lines().filter { it.isNotBlank() }
         .associateTo(linkedMapOf()) { it.substringBefore('=') to it.substringAfter('=') }

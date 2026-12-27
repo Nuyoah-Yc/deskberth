@@ -307,6 +307,23 @@ class DesktopApiTest {
         assertThat(runtime(id)).containsEntry("pendingRestart", false)
     }
 
+    /** 走订阅或直连的桌面里也存着上游代理的地址，但没有在用，不能盖过参数配置。 */
+    @Test
+    fun proxyDefaultsComeFromDesktopsThatUseThem() {
+        fun defaults() = (options()["defaults"] as Map<*, *>).let { it["proxyHost"] to it["proxyPort"] }
+        create("name" to "走订阅", "proxyType" to "subscription", "subscriptionUrl" to LINK)
+        jdbcTemplate.update("UPDATE sys_config SET config_value = '7897' WHERE config_key = 'desktop.proxy.port'")
+        try {
+            assertThat(defaults()).isEqualTo("host.docker.internal" to 7897)
+
+            create("name" to "走上游", "proxyType" to "http", "proxyHost" to "proxy.example.com", "proxyPort" to 8080)
+            create("name" to "直连", "proxyType" to "direct")
+            assertThat(defaults()).isEqualTo("proxy.example.com" to 8080)
+        } finally {
+            jdbcTemplate.update("UPDATE sys_config SET config_value = '7890' WHERE config_key = 'desktop.proxy.port'")
+        }
+    }
+
     @Test
     fun removalKeepsVolumesUnlessAsked() {
         val kept = create("name" to "保留数据", "start" to true)
