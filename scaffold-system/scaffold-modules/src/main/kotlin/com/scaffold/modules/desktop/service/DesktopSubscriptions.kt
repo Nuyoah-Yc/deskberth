@@ -69,10 +69,7 @@ class DesktopSubscriptions(
 
     /** 重新测试全部节点的延迟。一个新结果也没有等到时报错，不把上次的延迟当成这次的。 */
     fun test(container: String, wanted: String?): SubscriptionView {
-        val before = testedAt(container)
-        // 有连不上的节点时要很久才返回，只管触发，再看哪些节点有了新的结果
-        call(container, "GET", "$PROVIDER_PATH/healthcheck", wait = Duration.ofSeconds(1))
-        val untested = awaitTests(container, before)
+        val untested = retest(container, testTimeout)
         val view = read(container, wanted)
         if (untested > 0 && untested >= view.nodes.size) throw EngineException("测速没有完成，请稍后再试")
         return view.copy(untested = untested)
@@ -81,9 +78,9 @@ class DesktopSubscriptions(
     /** 重新下载订阅；下载失败时继续使用原来的节点。[onDownloaded] 在下载成功后、测速之前执行，用来重新选定节点。 */
     fun refresh(container: String, wanted: String?, onDownloaded: () -> Unit): SubscriptionView {
         download(container)
-        syncHosts(container)
+        val reloaded = syncHosts(container)
         onDownloaded()
-        awaitTests(container, emptyMap())
+        if (reloaded) awaitFirstTests(container) else awaitTests(container, emptyMap(), testTimeout)
         return read(container, wanted)
     }
 
@@ -159,7 +156,7 @@ class DesktopSubscriptions(
                 // mihomo 启动时会自己下载一次，但失败时不说明原因，只能再主动下载一次
                 if (!awaitNodes(id, FIRST_DOWNLOAD)) download(id)
                 syncHosts(id)
-                awaitTests(id, emptyMap())
+                awaitFirstTests(id)
                 val view = subscriptionOf(provider(id))
                 return view.copy(problem = subscriptionProblem(view, null, null, Instant.now()))
             } finally {
@@ -231,13 +228,45 @@ class DesktopSubscriptions(
         provider(container).path("proxies").associate { node -> node.path("name").asText() to node.path("history").lastOrNull()?.path("time")?.asText() }
 
     /** 等到每个节点都有比 [before] 更新的结果；节点很多又有不少连不上时，到时间就先返回。返回还没有新结果的节点数。 */
-    private fun awaitTests(container: String, before: Map<String, String?>): Int {
-        var untested = 0
-        poll(testTimeout) {
+    private fun awaitTests(container: String, before: Map<String, String?>, timeout: Duration, onWait: (untested: Int) -> Unit = {}): Int {
+        var untested = before.size
+        poll(timeout, { onWait(untested) }) {
             untested = testedAt(container).count { (name, time) -> time == null || time == before[name] }
             untested == 0
         }
         return untested
+    }
+
+    /** 再测一遍全部节点并等待新的结果，返回还没有新结果的节点数。 */
+    private fun retest(container: String, timeout: Duration): Int {
+        val before = testedAt(container)
+        // 上次测速刚结束的一秒内，mihomo 只返回原来的结果，不会真的再测。所以一个新结果也没有时，要再触发一次
+        return awaitTests(container, before, timeout) { untested -> if (untested >= before.size) triggerTests(container) }
+    }
+
+    /**
+     * 等待 mihomo 启动或重新加载配置之后的第一次测速。它在最后一步会断开自己的 DNS 连接，刚开始的测速查不到节点的域名，
+     * 马上就判为连不上，其实还没有连过。所以有连不上的节点时，用剩下的时间再测一次。
+     */
+    private fun awaitFirstTests(container: String) {
+        val deadline = System.nanoTime() + testTimeout.toNanos()
+        awaitTests(container, emptyMap(), testTimeout)
+        val remaining = Duration.ofNanos(deadline - System.nanoTime())
+        if (remaining.isPositive && subscriptionOf(provider(container)).nodes.any { it.tested && it.delayMs == null }) retest(container, remaining)
+    }
+
+    /** 开始测速。有连不上的节点时要很久才返回，所以只管触发，不等结果。 */
+    private fun triggerTests(container: String) {
+        call(container, "GET", "$PROVIDER_PATH/healthcheck", wait = Duration.ofSeconds(1))
+    }
+
+    /** 桌面启动时补测一次，原因见 [awaitFirstTests]；不补测的话，要等十分钟后的定期测速才有正确的结果。失败不影响启动。 */
+    fun testAfterStart(container: String) {
+        try {
+            triggerTests(container)
+        } catch (ex: EngineException) {
+            log.debug("启动后没能补测节点：{}", ex.message)
+        }
     }
 
     private fun poll(timeout: Duration, onWait: () -> Unit = {}, done: () -> Boolean): Boolean {

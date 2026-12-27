@@ -250,6 +250,7 @@ class DesktopOperator(
             progress(operation, "正在启动网关")
             engine.start(gateway.id)
             await(operation, gateway.id, instance, "网关", gatewayTimeout) { "正在等待网关就绪" }
+            containers.proxy?.let { subscriptions.testAfterStart(it.id) }
         } catch (ex: EngineException) {
             // 代理或网关没起来时桌面显示为已停止，不能留着代理在后台运行
             containers.proxy?.let { runCatching { engine.stop(it.id, STOP_TIMEOUT) } }

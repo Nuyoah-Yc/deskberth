@@ -32,6 +32,8 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
         var nodes: List<String> = emptyList(),
         var selected: String = "REJECT",
         val testedAt: MutableMap<String, Instant> = ConcurrentHashMap(),
+        /** 刚启动，第一次测速还查不到节点的域名，全部误判为连不上。 */
+        @Volatile var misjudged: Boolean = false,
         var subscription: String? = null,
         var hosts: Map<String, String> = emptyMap(),
     )
@@ -55,7 +57,10 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     fun start(container: String) {
         val state = states.computeIfAbsent(container) { State() }
         load(container, state, CONFIG)
-        if (downloadFailure == null) download(state)
+        if (downloadFailure == null) {
+            download(state)
+            state.misjudged = true
+        }
     }
 
     /** 下载到的订阅原文；从来没有下载成功时为空。 */
@@ -65,7 +70,7 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
         state.hosts = json.readTree(file(container, path)).path("hosts").properties().associate { it.key to it.value.asText() }
     }
 
-    private fun delay(state: State, node: String): Int? = nodes[node]?.takeIf { hosts.isEmpty() || state.hosts == hosts }
+    private fun delay(state: State, node: String): Int? = nodes[node]?.takeIf { !state.misjudged && (hosts.isEmpty() || state.hosts == hosts) }
 
     /** [command] 为后端在容器内执行的命令，后面依次是方法、路径、长度、正文和等待时间。 */
     fun exec(container: String, command: List<String>): String {
@@ -97,6 +102,7 @@ class FakeMihomo(private val file: (container: String, path: String) -> String?)
     }
 
     private fun test(state: State, names: List<String>) {
+        state.misjudged = false
         val time = now()
         names.forEach { state.testedAt[it] = time }
     }

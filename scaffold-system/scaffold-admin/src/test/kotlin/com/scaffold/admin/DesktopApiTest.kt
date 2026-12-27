@@ -902,6 +902,20 @@ class DesktopApiTest {
         assertThat(containersOf(id)).hasSize(3).noneMatch { it.running }
     }
 
+    /** mihomo 刚启动时的第一次测速会把全部节点误判为连不上，不能当真。 */
+    @Test
+    fun nodesAreTestedAgainAfterTheProxyStarts() {
+        val id = create("name" to "补测", "proxyType" to "subscription", "subscriptionUrl" to LINK, "start" to true)
+        await(id, "running")
+        assertThat(subscription(id)["problem"]).isNull()
+        assertThat(nodes(subscription(id))).isEqualTo(mapOf("🇭🇰 香港 01" to 80, "日本 02" to 120, "断开" to null))
+
+        // 真的全部连不上时仍然要说明
+        engine.mihomo.nodes = mapOf("🇭🇰 香港 01" to null, "日本 02" to null)
+        val preview = dataOf(post("/api/desktop/subscription/preview", mapOf("url" to LINK)).body)
+        assertThat(preview["problem"]).isEqualTo("全部节点都连不上")
+    }
+
     @Test
     fun unfinishedSpeedTestsAreNotPassedOffAsNew() {
         val id = create("name" to "测速", "proxyType" to "subscription", "subscriptionUrl" to LINK, "start" to true)
