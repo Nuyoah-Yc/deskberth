@@ -1,0 +1,26 @@
+# 测试专用配置，优先于主配置
+spring:
+  testcontainers:
+    beans:
+      # 临时的 PostgreSQL 与 Redis 同时启动
+      startup: parallel
+
+scaffold:
+  desktop:
+    # 内存版容器引擎立即就绪，不需要等待
+    poll-interval: 20ms
+    recover-delay: 0s
+    recover-interval: 200ms
+    gateway-timeout: 3s
+    subscription-timeout: 300ms
+    node-test-timeout: 500ms
+    backup-dir: target/test-backups
+  alert:
+    # 不自动巡检，由测试逐次调用
+    interval: 0s
+  jwt:
+    # 只用于测试签名，不需要在本机设置 JWT_SECRET
+    secret: integration-test-only-secret-0123456789
+  file:
+    # 上传的文件放在构建目录，随 clean 清除
+    dir: target/test-uploads

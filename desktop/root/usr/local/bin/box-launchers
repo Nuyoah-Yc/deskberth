@@ -1,0 +1,131 @@
+#!/bin/bash
+# 浏览器和桌面应用使用自带的沙箱。宿主机不支持时不自动降级。
+# 写在 /config/.local/share/applications，优先级高于系统文件，软件升级不会覆盖。
+set -e
+H=/config
+APPS="$H/.local/share/applications"
+# sing-box TUN 接管网络，不在命令行传代理地址。
+SCALE="${GDK_SCALE:-$(cat /run/s6/container_environment/GDK_SCALE 2>/dev/null || echo 2)}"
+[[ "$SCALE" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "无效的桌面缩放倍率" >&2; exit 1; }
+if [ "$(id -u)" = 0 ]; then
+  unset PASSWORD CUSTOM_USER LICENSE_KEY
+  exec runuser -u abc -- env HOME="$H" GDK_SCALE="$SCALE" /bin/bash /usr/local/bin/box-launchers
+fi
+SCALE_FLAG=""; [ "$SCALE" != "1" ] && SCALE_FLAG=" --force-device-scale-factor=${SCALE}"
+EXTRA_FLAGS="--lang=en-US --force-webrtc-ip-handling-policy=disable_non_proxied_udp${SCALE_FLAG}"
+# KDE 下 Electron 默认改用 KWallet。显式指定 gnome-libsecret 才会沿用 GNOME 钥匙环，Electron safeStorage 才会持久化 OAuth token，避免每次重弹 Approve
+# 容器没有显卡，Chromium 又会屏蔽 Mesa 的软件渲染，WebGL 默认不可用。允许改用自带的 SwiftShader（CPU 渲染）。
+# Chrome/Chromium 由托管策略 EnableUnsafeSwiftShader 开启，Electron 应用不读该策略，只能用命令行开关。
+DESKTOP_FLAGS="${EXTRA_FLAGS} --password-store=gnome-libsecret --enable-unsafe-swiftshader"
+# Chrome/Chromium 额外加 --password-store=basic 避免刚开机时弹出 GNOME Keyring 解锁授权窗
+CHROME_FLAGS="${EXTRA_FLAGS} --password-store=basic --no-first-run --no-default-browser-check"
+mkdir -p "$APPS" "$H/Desktop"
+
+# 也处理升级后源文件已改名、只剩在数据卷里的旧启动器。只迁移本项目曾写入的命令。
+strip_sandbox_flag='/^Exec=/s/[[:blank:]]+"?--no-sandbox"?([[:blank:]]|$)/\1/g'
+for old in "$APPS"/{*[Cc]laude*,google-chrome,com.google.Chrome,chromium}.desktop \
+           "$H/Desktop"/{*[Cc]laude*,google-chrome,com.google.Chrome,chromium}.desktop; do
+  [ -f "$old" ] && [ ! -L "$old" ] || continue
+  if grep -q '^Exec=.*--no-sandbox --lang=en-US --force-webrtc-ip-handling-policy=disable_non_proxied_udp' "$old"; then
+    sed -i -E "$strip_sandbox_flag" "$old"
+  fi
+done
+
+for f in /usr/share/applications/*[Cc]laude*.desktop \
+         /usr/share/applications/chatgpt.desktop \
+         /usr/share/applications/antigravity-app.desktop \
+         /usr/share/applications/google-chrome.desktop \
+         /usr/share/applications/com.google.Chrome.desktop \
+         /usr/share/applications/chromium.desktop; do
+  [ -f "$f" ] || continue
+  base="$(basename "$f")"
+  # 已安装 Google Chrome 时不在桌面放多余的 Chromium 图标（仅在无 Chrome 时作为兜底）
+  if [ "$base" = "chromium.desktop" ] && command -v google-chrome-stable >/dev/null 2>&1; then
+    rm -f "$H/Desktop/chromium.desktop"
+    continue
+  fi
+  flags="$EXTRA_FLAGS"
+  case "$base" in
+    *[Cc]laude*|chatgpt.desktop|antigravity-app.desktop) flags="$DESKTOP_FLAGS" ;;
+    *chrome*|*Chrome*|*chromium*) flags="$CHROME_FLAGS" ;;
+  esac
+  # 包自带的主入口和右键菜单操作都需要处理。
+  sed -E -e "$strip_sandbox_flag" -e "s#^(Exec=(\"[^\"]+\"|[^[:space:]]+))#\1 ${flags}#" "$f" > "$APPS/$base"
+  # 沿用官方图标、%U 和 codex:// 协议处理器，菜单和桌面使用同一个入口。
+  if [ "$base" = chatgpt.desktop ]; then
+    sed -i 's/^Name=ChatGPT$/Name=Codex (ChatGPT)/' "$APPS/$base"
+  fi
+  # 避免桌面同时出现 google-chrome.desktop 和 com.google.Chrome.desktop 两个重复图标
+  [ "$base" = "com.google.Chrome.desktop" ] || cp "$APPS/$base" "$H/Desktop/"
+done
+
+cat > "$APPS/claude-code.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Claude Code (Chrome)
+Exec=konsole --workdir /workspace/code -e bash -lc "/config/.local/bin/claude --chrome; exec bash"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+EOF
+cp "$APPS/claude-code.desktop" "$H/Desktop/"
+
+cli_launcher() {
+  local file="$APPS/$1.desktop" name="$2" command="$3"
+  cat > "$file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=Open $name in /workspace/code
+Exec=konsole --workdir /workspace/code -p "LocalTabTitleFormat=$name" -e /usr/local/bin/$command
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+EOF
+  cp "$file" "$H/Desktop/"
+}
+cli_launcher codex-cli "Codex CLI" codex
+cli_launcher antigravity-cli "Antigravity CLI" agy
+cli_launcher gemini-cli "Gemini CLI" gemini
+
+BROWSER_BIN="/usr/bin/google-chrome-stable"
+[ -x "$BROWSER_BIN" ] || BROWSER_BIN="/usr/bin/chromium"
+web_launcher() {
+  local file="$APPS/$1.desktop" name="$2" url="$3"
+  cat > "$file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=Open $name in a browser window
+Exec=${BROWSER_BIN} ${CHROME_FLAGS} --app=$url
+Icon=internet-web-browser
+Terminal=false
+Categories=Network;Office;
+EOF
+  cp "$file" "$H/Desktop/"
+}
+web_launcher claude-duet "Claude Duet" https://claude.ai/duet
+web_launcher gemini-web "Gemini (Web)" https://gemini.google.com/app
+
+# 保留旧文件名，升级已有数据卷时不会多出第二个更新图标。
+cat > "$APPS/claude-update.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Update Apps
+Comment=Update Claude, ChatGPT, Antigravity, command-line tools and browsers
+Exec=konsole --hold -p "LocalTabTitleFormat=Update Apps" -e /usr/local/bin/box-update
+Icon=system-software-update
+Terminal=false
+Categories=System;Utility;
+EOF
+cp "$APPS/claude-update.desktop" "$H/Desktop/"
+
+# arm64 上如果只有 Chromium，把 Claude Code 写给 Chrome 的插件连接配置同步一份给 Chromium
+SRC="$H/.config/google-chrome/NativeMessagingHosts"
+if ! command -v google-chrome-stable >/dev/null && command -v chromium >/dev/null && [ -d "$SRC" ]; then
+  mkdir -p "$H/.config/chromium/NativeMessagingHosts"
+  cp -f "$SRC"/*.json "$H/.config/chromium/NativeMessagingHosts/" 2>/dev/null || true
+fi
+
+# Plasma 只直接运行带执行权限的桌面启动器
+chmod +x "$H/Desktop"/{*[Cc]laude*,chatgpt,codex-cli,antigravity-app,antigravity-cli,gemini-cli,gemini-web,google-chrome,chromium}.desktop 2>/dev/null || true

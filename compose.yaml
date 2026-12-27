@@ -1,0 +1,183 @@
+# Deskberth —— 隔离的 Claude 桌面工作环境
+# Linux 桌面 + Claude 桌面版 + Claude Code + Chrome，在本机浏览器里打开使用。
+# 桌面需要独立登录。仅网关拥有 NET_ADMIN，桌面使用 Chromium 沙箱所需的 seccomp 配置。
+#
+# 多开：同一份 compose.yaml 可以起多套，每套用自己的 env 文件和 compose 项目名，例如
+#   docker compose -p deskberth-work --env-file instances/work/.env up -d
+# 每套的端口（DESKTOP_PORT）、数据卷（DATA_VOLUME）、主机名（BOX_HOSTNAME）、代理配置（SINGBOX_CONFIG）各不相同。
+# mac/new-instance.command 会自动生成这些配置。
+
+name: deskberth
+
+# Docker 默认不限制容器日志大小，长期运行会占满磁盘。每个容器最多保留 30 MB。
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # 可选的订阅网关。仅在该实例的 .env 设置 COMPOSE_PROFILES=mihomo 时启用。
+  # 7890 仅供 Compose 内部的 sing-box 使用，两个管理入口仅发布到宿主机回环。
+  mihomo:
+    profiles: [mihomo]
+    build: ./mihomo
+    image: deskberth-mihomo:1
+    logging: *logging
+    environment:
+      HOST_PROXY_PORT: ${HOST_PROXY_PORT:-7897}
+      PANEL_PORT: ${MIHOMO_PANEL_PORT:-9091}
+      DASHBOARD_PORT: ${MIHOMO_DASHBOARD_PORT:-9092}
+    secrets:
+      - mihomo_secret
+    volumes:
+      - mihomo-data:/data
+    ports:
+      - "127.0.0.1:${MIHOMO_PANEL_PORT:-9091}:9080"
+      - "127.0.0.1:${MIHOMO_DASHBOARD_PORT:-9092}:9090"
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-B", "/app/manager.py", "--check"]
+      interval: 30s
+      timeout: 8s
+      start_period: 15s
+      start_interval: 3s
+      retries: 3
+
+  # 透明代理网关：通过 TUN 强制把 desktop 的全部流量（TCP/UDP/DNS、含忽略 HTTP_PROXY 的程序）
+  # 转发到 proxy/sing-box.json 指定的 SOCKS5 出站，可选宿主机或项目内的 Mihomo。
+  # desktop 容器本身仍无 NET_ADMIN / SYS_ADMIN / SYS_TIME 权限。
+  net:
+    image: ghcr.io/sagernet/sing-box@sha256:bdb4ba8d3e1c1bd045600a68e9c87b2fb1e542b97685f7dfe477dabf3934cd01
+    logging: *logging
+    # 每套各不相同、看起来像真实电脑的主机名；由启动脚本首次运行时随机生成写进 env 文件
+    hostname: ${BOX_HOSTNAME:?请在 env 文件里设置 BOX_HOSTNAME（mac/start.command 会自动生成）}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ${SINGBOX_CONFIG:-./proxy/sing-box.json}:/etc/sing-box/config.json:ro
+      - ./proxy/resolv.conf:/etc/resolv.conf:ro
+    command: ["run", "-c", "/etc/sing-box/config.json"]
+    healthcheck:
+      test: ["CMD", "test", "-d", "/sys/class/net/tun0"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    ports:
+      # 未配置时只监听本机。在实例的 .env 里设置 DESKTOP_BIND=0.0.0.0 可监听全部 IPv4 接口。
+      - "${DESKTOP_BIND:-127.0.0.1}:${DESKTOP_PORT:-3000}:3000"
+    restart: unless-stopped
+
+  desktop:
+    build:
+      context: ./desktop
+      args:
+        HTTP_PROXY: ${PROXY_URL:-}
+        HTTPS_PROXY: ${PROXY_URL:-}
+        http_proxy: ${PROXY_URL:-}
+        https_proxy: ${PROXY_URL:-}
+        NO_PROXY: localhost,127.0.0.1,::1
+        no_proxy: localhost,127.0.0.1,::1
+    image: ${DESKTOP_IMAGE:-deskberth-desktop:3}
+    logging: *logging
+    network_mode: "service:net"
+    depends_on:
+      net:
+        condition: service_healthy
+        # 桌面共用网关的网络。用 docker compose restart net 重启网关时，桌面必须一起重启，否则会断网
+        restart: true
+    security_opt:
+      - seccomp=./security/chromium-seccomp.json
+    # Web 服务可能在桌面会话之前响应。启动脚本还会核对 HTTP 登录与端口归属。
+    healthcheck:
+      # 同时认旧版 XFCE 镜像，方便用 DESKTOP_IMAGE 回滚。
+      test: ["CMD", "pgrep", "-x", "plasmashell|xfce4-session"]
+      start_period: 180s
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    environment:
+      CUSTOM_USER: ${DESKTOP_USER:-desktop}
+      PASSWORD: ${DESKTOP_PASSWORD:?请用启动脚本生成桌面密码，或在 env 中设置 DESKTOP_PASSWORD}
+      SELKIES_ENABLE_BASIC_AUTH: "true"
+      # 显式空值使用 Selkies 自带的同源检查，适用于地址随网络变化的部署。
+      SELKIES_ALLOWED_ORIGINS: "${DESKTOP_ALLOWED_ORIGINS-http://127.0.0.1:${DESKTOP_PORT:-3000},http://localhost:${DESKTOP_PORT:-3000}}"
+      SELKIES_COMMAND_ENABLED: "false"
+      PUID: "1000"
+      PGID: "1000"
+      # 每个实例可独立选择 IANA 时区，界面语言仍为美式英文。
+      TZ: ${BOX_TZ:-America/Los_Angeles}
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      LANGUAGE: en_US:en
+      # 运行期由 net(sing-box TUN) 透明代理全部流量，不注入明文 HTTP_PROXY 环境变量
+      # 显示清晰度与 HiDPI 缩放（Mac Retina / 4K 屏用 BOX_SCALE=2 + SELKIES_USE_CSS_SCALING=false 获 1:1 物理像素锐利度；普通 1080p 屏改为 BOX_SCALE=1）
+      SELKIES_USE_CSS_SCALING: ${SELKIES_USE_CSS_SCALING:-false}
+      SELKIES_SCALING_DPI: "96"
+      GDK_SCALE: ${BOX_SCALE:-2}
+      QT_SCALE_FACTOR: ${BOX_SCALE:-2}
+      # 本机回环低延迟 + 2x Retina 流畅滚动优化：
+      # 原生浏览器光标（0ms跟手）+ 多线程 x264（支持垂直滚动帧间运动补偿，大幅降低 3K 屏滚动卡顿）+ 4:4:4 锐利文字 + 60fps
+      SELKIES_USE_BROWSER_CURSORS: "true"
+      SELKIES_ENCODER: "h264enc,jpeg"
+      SELKIES_VIDEO_CRF: "20,5-50"
+      SELKIES_VIDEO_PAINTOVER_CRF: "12,5-50"
+      SELKIES_VIDEO_FULLCOLOR: "true"
+      SELKIES_JPEG_QUALITY: "92,1-100"
+      SELKIES_PAINT_OVER_JPEG_QUALITY: "100,1-100"
+      SELKIES_CPU_ENCODE_THREADING: "true"
+      SELKIES_FRAMERATE: "60,8-120"
+      SELKIES_MAC_CMD_AS_CTRL: "true"
+      # 麦克风和摄像头转发：false 需在侧边栏手动打开。demand 让桌面一直有虚拟设备，程序使用时才向本机浏览器请求权限。
+      SELKIES_MICROPHONE_ON_START: ${SELKIES_MICROPHONE_ON_START:-false}
+      SELKIES_WEBCAM_ON_START: ${SELKIES_WEBCAM_ON_START:-false}
+      # 浏览器标签页标题和"安装为 App"时的名字。容器里的进程也能读到它，所以默认用通用名字
+      TITLE: ${UI_TITLE:-Desktop}
+      # 硬件身份（DMI）、machine-id 不再通过环境变量传入：由 10-identity 首次启动时随机生成，存在数据卷里
+    # 不使用 privileged，不挂 docker.sock，不直通任何设备；
+    # 默认能力集里没有 SYS_ADMIN / NET_ADMIN。
+    shm_size: "2gb"
+    # DMI 硬件信息目录的伪造覆盖层在 compose.dmi.yaml 里：
+    # 启动脚本按需以 -f 追加该文件，保留用户的 compose.override.yaml。
+    volumes:
+      # 强制 DNS 走 1.1.1.1 / 8.8.8.8（被 sing-box tun0 劫持走远端 DoH，绕过 Docker 127.0.0.11）
+      - ./proxy/resolv.conf:/etc/resolv.conf:ro
+      # 用户数据（Chrome 资料、Claude 登录状态、Claude Code）。
+      # DATA_DIR 是真机路径时直接存在真机磁盘上；不设置时存在 Docker 虚拟磁盘的命名卷（DATA_VOLUME）里。
+      - ${DATA_DIR:-data}:/config
+      # 仅显式配置的宿主机目录会读写共享。不要挂载 SSH、密钥或宿主机任务配置。
+      # 没设置时挂一个空的命名卷占位，不暴露任何宿主机路径。
+      - ${SKILLS_DIR:-scratch-skills}:/skills
+      - ${DESKTOP_DIR:-scratch-desktop}:/workspace/Desktop
+      - ${DOWNLOADS_DIR:-scratch-downloads}:/workspace/Downloads
+      - ${CODE_DIR:-scratch-code}:/workspace/code
+    mem_limit: ${MEM_LIMIT:-8g}
+    # 防止桌面里的程序失控，耗尽宿主机的进程号。线程也计算在内，刚启动的桌面约 540 个
+    pids_limit: 16384
+    restart: unless-stopped
+
+secrets:
+  mihomo_secret:
+    environment: MIHOMO_SECRET
+
+volumes:
+  mihomo-data: {}
+  # 设为 external 保护关键数据（登录态、Chrome 资料、Claude Code、SSH 密钥、身份文件），
+  # 即使误执行 docker compose down -v 也不会被删除。首次手动部署前先创建：docker volume create <DATA_VOLUME>
+  # 卷名会出现在容器的挂载信息里，所以新安装用通用名字；旧安装没设 DATA_VOLUME 时沿用 claudebox-home。
+  data:
+    name: ${DATA_VOLUME:-claudebox-home}
+    external: true
+  # 由 Compose 加项目名前缀。旧版全局 scratch-* 卷不删除也不自动复制。
+  scratch-skills: {}
+  scratch-desktop: {}
+  scratch-downloads: {}
+  scratch-code: {}

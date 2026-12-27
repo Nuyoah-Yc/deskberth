@@ -1,0 +1,6 @@
+# 启动脚本按需通过额外的 -f 参数加载，用户的 compose.override.yaml 单独保留。
+# 作用：用内存盘盖住 DMI 硬件信息目录，启动时写入 .env 里的伪造机器信息。
+services:
+  desktop:
+    tmpfs:
+      - /sys/devices/virtual/dmi/id:size=1m,mode=0755

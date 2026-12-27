@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
+  <title>Deskberth</title>
+  <rect width="128" height="128" rx="30" fill="#12171c"/>
+  <path d="M40 44V31h22a33 33 0 0 1 0 66H40V84" fill="none" stroke="#f4f7f5" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="24" y="52" width="46" height="24" rx="7" fill="#a3e635"/>
+</svg>

@@ -1,0 +1,38 @@
+#!/bin/bash
+# SSH 服务端再次校验任务名。只用专用密钥，不使用通用 SSH 配置、代理或复用连接。
+set -eu
+usage() {
+  echo '用法：hostrun --check | --ls | 任务名 | -d 作业名 任务名 | --log/--wait/--kill/--attach 作业名'
+  echo '命令、参数和工作目录由宿主机任务脚本固定。'
+}
+valid() { [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$ ]]; }
+case "${1:-}" in
+  -h|--help|'') usage; exit 0 ;;
+  --check|--ls) [ "$#" = 1 ] || { usage >&2; exit 2; }; request="${1#--}" ;;
+  --log|--wait|--kill|--attach)
+    [ "$#" = 2 ] && valid "$2" || { usage >&2; exit 2; }
+    request="${1#--} $2" ;;
+  -d)
+    [ "$#" = 3 ] && valid "$2" && valid "$3" || { usage >&2; exit 2; }
+    request="start $2 $3" ;;
+  *)
+    [ "$#" = 1 ] && valid "$1" || { usage >&2; exit 2; }
+    request="run $1" ;;
+esac
+dir="$HOME/.config/claude-vm-hostrun"
+key="$HOME/.ssh/id_deskberth_tasks"
+if [ ! -f "$key" ] || ! read -r endpoint < "$dir/endpoint" ||
+   [[ ! "$endpoint" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
+  echo "请先用 box-hostrun-setup 配置受限任务。" >&2
+  exit 1
+fi
+opts=(-F /dev/null -i "$key" -T -n -o IdentitiesOnly=yes -o IdentityAgent=none
+      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+      -o ClearAllForwardings=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes)
+if [ "$request" = check ]; then
+  reply="$(ssh "${opts[@]/StrictHostKeyChecking=yes/StrictHostKeyChecking=ask}" "$endpoint" check)"
+  [ "$reply" = deskberth-tasks-v1 ] || { echo "未确认宿主机授权，请检查强制命令。" >&2; exit 1; }
+  echo '已连接宿主机任务服务。'
+else
+  exec ssh "${opts[@]}" -o BatchMode=yes "$endpoint" "$request"
+fi

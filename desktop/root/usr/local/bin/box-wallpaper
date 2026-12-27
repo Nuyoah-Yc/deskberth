@@ -1,0 +1,20 @@
+#!/bin/bash
+# 设置桌面壁纸（由自启动项在登录时调用）。
+#   box-wallpaper IMG          只在这份数据第一次进入 KDE 桌面时设置，之后不再改动用户的选择
+#   box-wallpaper --force IMG  手动指定时覆盖当前壁纸
+FORCE=0; [ "${1:-}" = "--force" ] && { FORCE=1; shift; }
+IMG="${1:-/usr/share/backgrounds/desktop/mountain-lake.png}"
+[ -r "$IMG" ] || exit 0
+DONE="${XDG_STATE_HOME:-$HOME/.local/state}/desktop-wallpaper-set"
+[ "$FORCE" = 0 ] && [ -e "$DONE" ] && exit 0
+
+# 要等 plasmashell 就绪才能设置。
+for _ in $(seq 1 30); do
+  if plasma-apply-wallpaperimage "$IMG" >/dev/null 2>&1; then
+    mkdir -p "${DONE%/*}" && touch "$DONE"
+    exit 0
+  fi
+  sleep 1
+done
+echo "壁纸设置失败，请在桌面右键菜单里手动选择。" >&2
+exit 1

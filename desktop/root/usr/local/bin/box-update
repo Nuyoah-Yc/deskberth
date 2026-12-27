@@ -1,0 +1,146 @@
+#!/bin/bash
+# --ensure-cli 在启动时仅补装数据卷中的 Claude Code。其他 CLI 随镜像安装。
+set -uo pipefail
+QUIET=0
+ENSURE_CLI=0
+for arg in "$@"; do
+  case "$arg" in
+    --quiet) QUIET=1 ;;
+    --ensure-cli) ENSURE_CLI=1 ;;
+    *) echo "用法：box-update [--quiet] [--ensure-cli]" >&2; exit 2 ;;
+  esac
+done
+log() { [ "$QUIET" = 1 ] || echo "[update] $*"; }
+fail() { echo "[update] $*" >&2; exit 1; }
+if [ "$(id -u)" != 0 ]; then exec sudo -n -- /usr/local/bin/box-update "$@"; fi
+cd / || fail "无法进入系统根目录。"
+unset PASSWORD CUSTOM_USER LICENSE_KEY APT_CONFIG
+
+CLI=/config/.local/bin/claude
+as_user() { runuser -u abc -- env HOME=/config PATH="/config/.local/bin:$PATH" "$@"; }
+
+# 在普通用户权限下下载到私有临时文件，网络中断或脚本不完整时不能执行半份代码。
+install_cli() {
+  as_user bash -s <<'INSTALL'
+set -e
+installer="$(mktemp /tmp/claude-install.XXXXXXXX)"
+trap 'rm -f -- "$installer"' EXIT
+curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-max-time 45 --connect-timeout 10 --max-time 45 \
+  -o "$installer" https://claude.ai/install.sh
+test -s "$installer"
+bash -n "$installer"
+timeout 150 bash "$installer" </dev/null
+INSTALL
+}
+
+cli_version() {
+  local output
+  [ -x "$CLI" ] || return 1
+  output="$(as_user timeout 20 "$CLI" --version 2>/dev/null)" || return 1
+  [[ "$output" =~ ^([0-9]+[.][0-9]+[.][0-9]+)($|[-+[:space:]]) ]] || return 1
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+update_cli() {
+  local before after
+  # 首次开机时磁盘繁忙，版本检查可能超时，再试一次才认定损坏
+  if ! before="$(cli_version || { [ -x "$CLI" ] && cli_version; })"; then
+    if [ -e "$CLI" ]; then before=无法运行; else before=未安装; fi
+    # 更新中断或换过处理器架构会留下无法运行的文件，重新安装即可，登录状态不受影响
+    log "Claude Code CLI $before，正在安装..."
+    install_cli >/dev/null 2>&1 || fail "Claude Code CLI 下载安装失败，请检查代理和数据卷写入权限。"
+  else
+    [ "$ENSURE_CLI" = 0 ] || return 0
+    log "正在检查 Claude Code CLI 更新..."
+    as_user timeout 300 "$CLI" update >/dev/null 2>&1 || fail "Claude Code CLI 更新失败，请检查代理或在桌面终端运行 claude update 排查。"
+  fi
+  after="$(cli_version)" || fail "Claude Code CLI 安装后未通过版本检查。"
+  if [ "$before" != "$after" ]; then
+    log "Claude Code CLI 已更新：$before → $after"
+  else
+    log "Claude Code CLI 版本未变化：$after"
+  fi
+}
+
+if [ "$ENSURE_CLI" = 1 ]; then
+  update_cli
+  exit $?
+fi
+
+npm_cli_version() {
+  local output
+  output="$(as_user timeout 20 "$1" --version 2>/dev/null)" || return 1
+  # codex-cli 0.x.y 或 Gemini CLI 的纯版本号。
+  output="${output#codex-cli }"
+  output="${output#codex }"
+  [[ "$output" =~ ^[0-9]+[.][0-9]+[.][0-9]+([-+][[:alnum:].-]+)?$ ]] || return 1
+  printf '%s' "$output"
+}
+
+update_npm_cli() {
+  local name="$1" command="$2" package="$3" before after
+  before="$(npm_cli_version "$command")" || before=未安装或不可用
+  log "正在检查 $name 更新..."
+  # 不读取桌面用户的 .npmrc，不运行依赖安装脚本。平台二进制由可选依赖提供。
+  HOME=/root timeout 300 npm install --global --prefix /usr/local --ignore-scripts --include=optional \
+    --no-audit --no-fund "$package" >/dev/null 2>&1 ||
+    fail "$name 更新失败，请检查 npm 软件源和网络。"
+  after="$(npm_cli_version "$command")" || fail "$name 安装后未通过版本检查，请检查平台依赖。"
+  if [ "$before" = "$after" ]; then
+    log "$name 版本未变化：$after"
+  else
+    log "$name 已更新：$before → $after"
+  fi
+}
+
+update_agy() {
+  log "正在检查 Antigravity CLI 更新..."
+  /usr/local/bin/box-install-agy >/dev/null 2>&1 ||
+    fail "Antigravity CLI 更新失败，请检查下载、校验和版本信息。"
+  log "Antigravity CLI 已通过版本检查。"
+}
+
+package_version() {
+  local state
+  state="$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$1" 2>/dev/null)" || return 1
+  [[ "$state" == "installed "?* ]] || return 1
+  printf '%s' "${state#installed }"
+}
+
+# apt 默认会容忍部分软件源拉取失败。索引不完整时停止，避免使用缓存误报更新成功。
+log "正在检查 Claude Desktop、ChatGPT、Antigravity 和浏览器更新..."
+pkgs=()
+declare -A versions
+for pkg in claude-desktop claude-duet chatgpt antigravity-app google-chrome-stable chromium; do
+  if version="$(package_version "$pkg")"; then
+    pkgs+=("$pkg")
+    versions[$pkg]="$version"
+  fi
+done
+[ -n "${versions[claude-desktop]:-}" ] || fail "未检测到已安装的 Claude Desktop，请检查镜像。"
+[ -n "${versions[chatgpt]:-}" ] || fail "未检测到 ChatGPT（含 Codex），请重建桌面镜像。"
+[ -n "${versions[antigravity-app]:-}" ] || fail "未检测到 Antigravity App，请重建桌面镜像。"
+[ -n "${versions[google-chrome-stable]:-}${versions[chromium]:-}" ] || fail "未检测到已安装的 Chrome 或 Chromium，请检查镜像。"
+apt-get -o APT::Update::Error-Mode=any update >/dev/null 2>&1 || fail "软件源更新失败，请检查代理与软件源。"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "${pkgs[@]}" >/dev/null 2>&1 || fail "apt 升级失败，请检查网络、磁盘空间和包状态。"
+for pkg in "${pkgs[@]}"; do
+  after="$(package_version "$pkg")" || fail "$pkg 升级后未通过安装状态检查。"
+  if [ "${versions[$pkg]}" != "$after" ]; then
+    log "$pkg 已更新：${versions[$pkg]} → $after（重新打开应用生效）"
+  else
+    log "$pkg 版本未变化：$after"
+  fi
+done
+apt-get clean >/dev/null 2>&1 || fail "apt 缓存清理失败。"
+
+# 即使 CLI 服务不可用，已升级的浏览器和桌面应用也要先更新启动器。
+# 浏览器托管策略随镜像提供，这里不改写：过去各存一份，更新后会丢掉镜像里新加的设置（如软件 WebGL）。
+/usr/local/bin/box-launchers || fail "生成桌面启动器失败。"
+log "已刷新应用启动器。"
+# 各 CLI 独立更新，一项失败仍检查其余项目，并向宿主机报告失败。
+status=0
+(update_npm_cli "Codex CLI" /usr/local/bin/codex @openai/codex@latest) || status=1
+(update_npm_cli "Gemini CLI" /usr/local/bin/gemini @google/gemini-cli@latest) || status=1
+(update_agy) || status=1
+(update_cli) || status=1
+exit "$status"
