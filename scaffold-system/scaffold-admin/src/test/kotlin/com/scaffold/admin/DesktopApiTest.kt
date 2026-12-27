@@ -346,6 +346,28 @@ class DesktopApiTest {
     }
 
     @Test
+    fun removalStopsBeforeDeletingAnythingWhenAnotherContainerHoldsTheVolume() {
+        val id = create("name" to "数据被占用", "start" to true)
+        await(id, "running")
+        val volume = row(id)["dataVolume"] as String
+        val before = managed().map { it.id }
+        // 不归后台管理的容器，已停止也会占住数据卷
+        engine.put(ContainerSnapshot(id = "leftover", name = "old-desktop", image = "old:1", imageId = "sha256:old", state = "exited", mounts = mapOf("/config" to volume)))
+
+        remove(id, "DATA")
+        awaitUntil { runtime(id)["error"] != null }
+        assertThat(runtime(id)["error"] as String).startsWith("删除失败：容器 old-desktop 还在使用数据卷 $volume")
+        assertThat(managed().map { it.id }).containsExactlyInAnyOrderElementsOf(before)
+        assertThat(statusOf(id)).isEqualTo("running")
+        assertThat(engine.removedVolumes).isEmpty()
+
+        engine.remove("leftover")
+        remove(id, "DATA")
+        awaitGone(id)
+        assertThat(engine.removedVolumes).containsExactly(volume)
+    }
+
+    @Test
     fun oldDirectoriesAreMergedWhenTheContainersAreRebuilt() {
         val id = create("name" to "旧目录")
         val volume = row(id)["dataVolume"] as String

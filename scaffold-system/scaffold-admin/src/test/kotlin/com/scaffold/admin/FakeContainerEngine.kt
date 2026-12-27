@@ -212,7 +212,11 @@ class FakeContainerEngine : ContainerEngine {
         entry = entry?.takeIf { it.id == container }?.let { it.copy(networks = it.networks - network) } ?: entry
     }
 
+    override fun volumeUsers(name: String): Map<String, String> = containers.values.filter { name in it.mounts.values }.associate { it.id to it.name }
+
+    /** 与 Docker 一致：还有容器挂载的数据卷不能删除，容器已停止也一样。 */
     override fun removeVolume(name: String) {
+        if (volumeUsers(name).isNotEmpty()) throw EngineException("数据卷 $name 正被其他容器使用，没有删除")
         removedVolumes += name
         volumes.remove(name)
     }

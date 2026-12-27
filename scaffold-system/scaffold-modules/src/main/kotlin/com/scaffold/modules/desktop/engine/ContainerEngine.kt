@@ -151,6 +151,9 @@ interface ContainerEngine {
     /** 本机全部数据卷的名称。 */
     fun volumes(): Set<String>
 
+    /** 挂载了这个数据卷的全部容器（含已停止的，也含不归本系统管理的），键为容器 ID，值为名称。 */
+    fun volumeUsers(name: String): Map<String, String>
+
     /** 删除数据卷；不存在时不报错。 */
     fun removeVolume(name: String)
 

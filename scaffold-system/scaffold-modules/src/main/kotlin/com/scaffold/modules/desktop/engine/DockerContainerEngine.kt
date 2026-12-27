@@ -342,6 +342,11 @@ class DockerContainerEngine(
         client.listVolumesCmd().exec().volumes.orEmpty().map { it.name }.toSet()
     }
 
+    override fun volumeUsers(name: String): Map<String, String> = call("查询数据卷 $name 的使用情况") {
+        client.listContainersCmd().withShowAll(true).withFilter("volume", listOf(name)).exec()
+            .associate { it.id to (it.names?.firstOrNull()?.removePrefix("/") ?: it.id.take(12)) }
+    }
+
     override fun removeVolume(name: String): Unit = call("删除数据卷 $name") {
         try {
             client.removeVolumeCmd(name).exec()

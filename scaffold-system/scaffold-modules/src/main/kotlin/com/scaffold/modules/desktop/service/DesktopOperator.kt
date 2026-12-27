@@ -75,23 +75,37 @@ class DesktopOperator(
     }
 
     fun remove(instance: DesktopInstance, scope: RemoveScope, operatorName: String) = submit(instance, OperationKind.REMOVE) { operation ->
+        val volumes = if (scope == RemoveScope.DATA) ownVolumes(instance) else emptyList()
         if (scope != RemoveScope.RECORD) {
             monitor.step(operation, "正在删除容器")
-            removeContainers(instance, monitor.containersOf(instance))
+            val containers = monitor.containersOf(instance)
+            requireUnused(volumes, containers)
+            removeContainers(instance, containers)
         }
-        if (scope == RemoveScope.DATA) {
-            // 旧目录可能和其他桌面共用同一个数据卷，还有桌面在用的必须留下
-            val shared = mapper.selectAll().filter { it.id != instance.id }.flatMap { it.volumes().values }.toSet()
-            for (volume in instance.volumes().values.filter { it !in shared }.distinct()) {
-                monitor.step(operation, "正在删除数据卷 $volume")
-                engine.removeVolume(volume)
-            }
+        for (volume in volumes) {
+            monitor.step(operation, "正在删除数据卷 $volume")
+            engine.removeVolume(volume)
         }
         network.leave(instance.networkId, instance.networkMember)
         mapper.softDelete(instance.id, operatorName)
         monitor.warn(instance.id, null)
         locks.remove(instance.id)
         nodeLocks.remove(instance.id)
+    }
+
+    /** 只属于这台桌面的数据卷。旧目录可能和其他桌面共用同一个数据卷，还有桌面在用的必须留下。 */
+    private fun ownVolumes(instance: DesktopInstance): List<String> {
+        val shared = mapper.selectAll().filter { it.id != instance.id }.flatMap { it.volumes().values }.toSet()
+        return instance.volumes().values.filter { it !in shared }.distinct()
+    }
+
+    /** 不归这台桌面的容器即使已停止，也会让数据卷删不掉。在删除容器之前检查，避免只删了一半。 */
+    private fun requireUnused(volumes: List<String>, containers: DesktopContainers) {
+        val own = (containers.all + listOfNotNull(containers.network)).map { it.id }.toSet()
+        for (volume in volumes) {
+            val others = engine.volumeUsers(volume).filterKeys { it !in own }.values.sorted()
+            if (others.isNotEmpty()) throw EngineException("容器 ${others.joinToString("、")} 还在使用数据卷 $volume，请先删除它再重试。这次没有删除任何内容")
+        }
     }
 
     /** 备份前先关闭桌面，避免浏览器等程序的数据只写了一半；原来在运行的，备份后恢复运行，备份失败也一样。 */
