@@ -7,7 +7,7 @@ import type { DesktopNetwork } from '../api'
 import { NETWORK_STATE } from '../utils/format'
 
 /* 桌面在虚拟网络里的地址。桌面没有运行时也显示，地址不会变 */
-const props = defineProps<{ ip: string; state?: DesktopNetwork['state'] }>()
+const props = withDefaults(defineProps<{ ip: string; state?: DesktopNetwork['state']; label?: string }>(), { label: '虚拟网络' })
 
 async function copy() {
   if (await copyText(props.ip)) pushToast('虚拟网络地址已复制')
@@ -18,7 +18,7 @@ async function copy() {
 <template>
   <p class="desk-net">
     <Icon name="globe" :size="14" />
-    <span>虚拟网络</span>
+    <span>{{ label }}</span>
     <code>{{ ip }}</code>
     <IconButton name="copy" small label="复制虚拟网络地址" @click="copy" />
     <em v-if="state && state !== 'off'" :class="{ 'is-good': state === 'connected', 'is-bad': state === 'failed' }">{{ NETWORK_STATE[state] }}</em>

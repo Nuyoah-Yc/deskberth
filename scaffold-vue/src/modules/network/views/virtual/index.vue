@@ -147,7 +147,7 @@ const removeDevice = (row: DeviceRow) => changeDevice(row, '移除设备', `确�
         </div>
         <p class="net-guide">
           <Icon name="info" :size="14" />
-          <span>在要使用桌面的设备上安装 <a :href="DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">ZeroTier</a>，用上面的网络 ID 加入{{ selected.approval ? '，再回到这里刷新并批准；桌面的使用人也可以在「我的桌面」里批准' : '' }}。{{ selected.ownerDesktop ? `这个网络是为「${selected.ownerDesktop}」建的，桌面删除或换到别的网络时会一起删除。` : '桌面在新增或编辑桌面时选择加入。' }}</span>
+          <span>在要使用桌面的设备上安装 <a :href="DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">ZeroTier</a>，用上面的网络 ID 加入{{ selected.approval ? '，再回到这里刷新并批准；桌面的使用人也可以在「我的桌面」里批准' : '' }}。{{ selected.ownerDesktop ? `这个网络是为「${selected.ownerDesktop}」建的，桌面删除或换到别的网络时会一起删除。` : '新增桌面时可以选择加入。' }}</span>
         </p>
       </section>
     </template>
@@ -192,7 +192,7 @@ const removeDevice = (row: DeviceRow) => changeDevice(row, '移除设备', `确�
     </template>
     <template #cell-createdAt="{ row }"><span class="tnum soft">{{ row.createdAt }}</span></template>
     <template #cell-actions="{ row }">
-      <span v-if="row.desktopId" class="cell-sub">在桌面设置里修改</span>
+      <span v-if="row.desktopId" class="cell-sub">跟随桌面</span>
       <div v-else class="row-actions">
         <PermissionButton v-if="!row.approved" perm="network:virtual:device" variant="text" size="sm" icon="check" @click="openDevice(row)">批准</PermissionButton>
         <template v-else>

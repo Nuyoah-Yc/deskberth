@@ -60,6 +60,8 @@
 .desk-net em { margin-left: auto; font-style: normal; white-space: nowrap; }
 .desk-net .is-good { color: var(--leaf-text); }
 .desk-net .is-bad { color: var(--red-text); }
+.desk-form-net { display: grid; gap: 8px; }
+.desk-form-net:empty { display: none; }
 .desk-hint { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-soft); }
 .desk-ellipsis { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

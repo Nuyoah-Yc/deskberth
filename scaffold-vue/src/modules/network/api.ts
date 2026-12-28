@@ -34,7 +34,7 @@ export interface DeviceRow {
   /** 10 位设备 ID */
   id: string
   name: string | null
-  /** 是桌面时为桌面主键，只能在桌面设置里修改 */
+  /** 是桌面时为桌面主键，它跟着桌面走，不能在这里修改 */
   desktopId: number | null
   approved: boolean
   ip: string | null

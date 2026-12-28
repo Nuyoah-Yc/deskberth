@@ -101,7 +101,7 @@ class VirtualNetworkService(private val controller: ZeroTierController, private 
         requireNetwork(id)
         val desktops = mapper.selectDesktops().filter { it.networkId == id }
         if (desktops.isNotEmpty()) {
-            throw BusinessException("还有桌面在使用这个网络：${desktops.take(3).joinToString("、") { it.name }}${if (desktops.size > 3) " 等 ${desktops.size} 台" else ""}。请先在桌面设置里退出")
+            throw BusinessException("还有桌面在使用这个网络：${desktops.take(3).joinToString("、") { it.name }}${if (desktops.size > 3) " 等 ${desktops.size} 台" else ""}。请先编辑桌面，换成专属网络")
         }
         controller.deleteNetwork(id)
     }
@@ -171,7 +171,7 @@ class VirtualNetworkService(private val controller: ZeroTierController, private 
         val member = id.trim().lowercase()
         if (!DEVICE_ID.matches(member)) throw BusinessException("设备 ID 是 10 位数字和字母 a 到 f，在 ZeroTier 客户端里可以看到")
         mapper.selectDesktops().firstOrNull { it.networkId == networkId && it.member == member }?.let {
-            throw BusinessException("「${it.name}」是桌面，请在桌面设置里修改")
+            throw BusinessException("「${it.name}」是桌面，不能在这里修改")
         }
         return member
     }
