@@ -1,7 +1,8 @@
 # 应用凭据统一存在 GNOME 钥匙环，避免两套 Secret Service 抢占。
-[Wallet]
+# [$i] 表示锁定：数据卷里的用户设置一旦改成开启，Claude 等程序启动时就会弹出新建钱包的窗口。
+[Wallet][$i]
 Enabled=false
 First Use=false
 
-[org.freedesktop.secrets]
+[org.freedesktop.secrets][$i]
 apiEnabled=false

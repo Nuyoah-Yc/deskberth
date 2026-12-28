@@ -63,8 +63,15 @@ grep -q '.local/bin' "$H/.profile" 2>/dev/null || echo 'export PATH="$HOME/.loca
 # 4) 每次启动都更新持久卷里的启动器，保持 Chrome / Claude 自带的沙箱。
 /usr/local/bin/box-launchers || { echo "[init] 生成桌面启动器失败" >&2; exit 1; }
 
-# 5) 自启动。可用独立 Compose secret 初始化并解锁登录钥匙环，口令不进入桌面文件和进程参数。
+# 5) 自启动。登录钥匙环优先用独立的 Compose secret 初始化并解锁，口令不进入桌面文件和进程参数。
+#    没有 secret 的，首次启动时生成一个口令存进数据卷，否则 Claude 一启动就弹窗要求设置口令，登录状态也存不下来。
+#    已经有钥匙环的不生成：那是用户自己设过口令的，换别的口令解不开。
 mkdir -p "$H/.config/autostart"
+KEYRING="$H/.config/deskberth/keyring"
+if [ ! -s /run/secrets/desktop_keyring ] && [ ! -s "$KEYRING" ] && ! ls "$H"/.local/share/keyrings/*.keyring >/dev/null 2>&1; then
+  mkdir -p "${KEYRING%/*}"
+  (umask 077; head -c 32 /dev/urandom | base64 | tr -d '\n' > "$KEYRING")
+fi
 # 旧版本用过带项目名的文件名，换成通用名字
 rm -f "$H/.config/autostart/claudebox-keyring.desktop" "$H/.config/autostart/claudebox-trust-launchers.desktop" \
       "$H/.config/autostart/claudebox-fix-x11-unicode.desktop"
@@ -74,7 +81,7 @@ cat > "$H/.config/autostart/gnome-keyring-unlock.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Keyring Unlock
-Exec=sh -c 'if test -s /run/secrets/desktop_keyring; then exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 < /run/secrets/desktop_keyring; else exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 < /dev/null; fi'
+Exec=sh -c 'if test -s /run/secrets/desktop_keyring; then exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 < /run/secrets/desktop_keyring; elif test -s /config/.config/deskberth/keyring; then exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 < /config/.config/deskberth/keyring; else exec gnome-keyring-daemon --replace --unlock --components=secrets,pkcs11 < /dev/null; fi'
 X-GNOME-Autostart-enabled=true
 EOF
 # 预占 X11 保留/功能键槽位（keycode 8=RESERVED, 93=ZENKAKU, 197=F19, 202=F24），

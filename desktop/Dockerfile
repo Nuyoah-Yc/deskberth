@@ -156,6 +156,19 @@ RUN set -eu; \
 # Docker 用镜像内目录初始化新的命名卷。不要在启动时 chown 用户选择的宿主机路径。
 RUN install -d -o 1000 -g 1000 -m 0750 /skills /workspace/Desktop /workspace/Downloads /workspace/code
 
+# 桌面用户无权用 apt 装软件，常用的网络、编辑和开发命令由镜像自带。Python 程序可以用 pipx 装进数据卷。
+# 单独一层、只读 Ubuntu 软件源：放进前面的安装步骤，会让后面几 GB 的安装全部重做。
+RUN set -eux; \
+    ubuntu="-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Languages=none"; \
+    apt-get $ubuntu -o APT::Update::Error-Mode=any update; \
+    DEBIAN_FRONTEND=noninteractive apt-get $ubuntu install -y --no-install-recommends \
+        net-tools bind9-dnsutils traceroute inetutils-telnet whois \
+        nano tmux 7zip bc make ripgrep sqlite3 pipx; \
+    for name in ifconfig netstat dig nslookup traceroute telnet whois nano tmux 7z bc make rg sqlite3 pipx; do \
+        command -v "$name" >/dev/null; \
+    done; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*
+
 COPY root/ /
 # 旧 Windows 工作区可能仍是 CRLF。只处理本项目的脚本，避免改写底座提供的二进制文件。
 RUN --mount=type=bind,source=root,target=/tmp/gc-root \

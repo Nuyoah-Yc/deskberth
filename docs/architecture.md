@@ -37,7 +37,7 @@
 |---|---|---|
 | `ghcr.io/sagernet/sing-box` | 直接拉取 | `net` 容器：TUN 透明代理网关 |
 | `lscr.io/linuxserver/webtop:ubuntu-kde` | 直接拉取 | 底座：Ubuntu 26.04 LTS + KDE Plasma + Selkies，只用来构建，不直接运行 |
-| `deskberth-desktop` | `desktop/Dockerfile` 本地构建 | `desktop` 容器：在底座上加装 Claude 桌面版、ChatGPT、Antigravity App、Chrome、Codex CLI、Antigravity CLI、Gemini CLI、字体、脚本和 keysync |
+| `deskberth-desktop` | `desktop/Dockerfile` 本地构建 | `desktop` 容器：在底座上加装 Claude 桌面版、ChatGPT、Antigravity App、Chrome、Codex CLI、Antigravity CLI、Gemini CLI、字体、常用命令行工具、脚本和 keysync |
 | 数据卷（`DATA_VOLUME`，新安装默认 `desktop_config`） | `docker volume create` | 挂在 `/config`：登录状态、Chrome 资料、Claude Code、SSH 密钥、身份文件（`.machine-id`、`.identity`） |
 | `proxy/sing-box.json` | 由 `.example` 复制 | 网关配置：上游代理端口、DNS、路由 |
 | `.env` | 由 `.env.example` 复制 | 端口、内存上限、缩放倍率、共享目录、伪造机器信息 |
@@ -138,7 +138,7 @@ Mihomo 通过 HTTPS 获取订阅，下载路径独立于待加载的节点组。
   - 容器启动时，`40-desktop` 将 `SELKIES_WEB_ROOT` 指向 `web-fixed`。网页客户端将 `devicePixelRatio` 固定为桌面缩放倍率（`GDK_SCALE`，来自 `BOX_SCALE`）。
   - 结果是窗口无论放在哪块屏上，远程分辨率都一样，界面大小一致；普通屏上画面按 2 倍分辨率渲染再缩小显示。实测：像素密度 1 和 2 的浏览器请求的分辨率相同。
 - **固定使用 X11 会话**：底座的 KDE 默认走 Wayland，Dockerfile 用 `PIXELFLUX_WAYLAND=false` 改回 X11。keysync 要向 X 服务器查询键码绑定，Wayland 下不起作用。
-- KDE 的系统级默认设置在 `desktop/root/etc/xdg/`：关闭锁屏和切换用户（桌面用户没有登录口令，锁住后无法再进入）、KWallet、文件索引，并把默认浏览器设为 Chrome。用户自己的设置存在数据卷里。锁屏和切换用户之外的各项都可以在桌面里改回。
+- KDE 的系统级默认设置在 `desktop/root/etc/xdg/`：关闭锁屏和切换用户（桌面用户没有登录口令，锁住后无法再进入）、KWallet、文件索引，并把默认浏览器设为 Chrome。用户自己的设置存在数据卷里。锁屏、切换用户和 KWallet 之外的各项都可以在桌面里改回。KWallet 必须锁定：用户设置改成开启后，程序保存密钥时会弹出新建钱包的窗口。
 - Selkies 在容器里监听 3000（HTTP）和 3001（HTTPS）。默认仅发布本机 HTTP 端口。通过 `DESKTOP_BIND=0.0.0.0` 和 [HTTPS 映射](scripts.md#局域网访问) 可以对全部 IPv4 网卡提供访问。
 - 访问地址：网页客户端解码画面要用浏览器的 WebCodecs，它只在"安全上下文"里可用。所以用 HTTP 访问时，只能用 `http://127.0.0.1:3000` 或 `http://localhost:3000`；换成局域网 IP 或其他主机名，页面会提示需要 HTTPS。
 - 桌面登录使用 Webtop Basic Auth，用户名和口令来自 `DESKTOP_USER` 与 `DESKTOP_PASSWORD`。未设置 `DESKTOP_ALLOWED_ORIGINS` 时仅允许本机回环来源，显式设置为空时校验同源。命令通道关闭。桌面会话清理登录环境变量。掌握 Docker 管理权限的人仍可读取容器配置。
@@ -161,7 +161,7 @@ Mihomo 通过 HTTPS 获取订阅，下载路径独立于待加载的节点组。
 | Antigravity CLI | 构建时按架构下载官方发布包并按清单核对 SHA512 | 命令为 `/usr/local/bin/agy`，桌面快捷方式在 `/workspace/code` 启动。 |
 | [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) | 构建时用 npm 全局安装 `@google/gemini-cli@latest` | 命令为 `/usr/local/bin/gemini`，快捷方式在 `/workspace/code` 启动。支持 Gemini API 密钥或 Vertex AI。 |
 | Gemini (Web) | Chrome 或 Chromium 使用 `--app=https://gemini.google.com/app` | 独立浏览器窗口，无需安装额外的 Gemini 客户端。 |
-| Claude 桌面版 | 官方 apt 源，构建时校验签名指纹 | 使用 `--password-store=gnome-libsecret`。若 Compose 提供独立的 `desktop_keyring` secret，KDE 登录时用它解锁 GNOME 钥匙环，否则可能弹出首次设密提示。 |
+| Claude 桌面版 | 官方 apt 源，构建时校验签名指纹 | 使用 `--password-store=gnome-libsecret`。若 Compose 提供独立的 `desktop_keyring` secret，KDE 登录时用它解锁 GNOME 钥匙环；没有的话，首次启动时生成一个口令存进数据卷（`/config/.config/deskberth/keyring`）。已有用户自己设过口令的钥匙环时不生成，登录后仍要手动解锁。 |
 | Claude Code | 首次启动时，用官方脚本以普通用户身份装进 `/config/.local` | 装在数据卷里，可以自己更新；桌面图标"Claude Code (Chrome)"会带 `--chrome` 启动 |
 | Google Chrome | 官方 apt 源（arm64 没有官方包时退回 Chromium） | 托管策略强制安装 Claude in Chrome 插件；启动参数 `--password-store=basic` |
 | Claude Duet | Chrome `--app` 方式打开 `https://claude.ai/duet` | 只是一个启动器 |
