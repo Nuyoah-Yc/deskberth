@@ -86,7 +86,7 @@ services:
       # 首次启动为管理员 admin 生成随机密码，保存在这个文件里；自己改过密码后文件会被删除
       INITIAL_ADMIN_PASSWORD_FILE: /data/initial-admin-password
       DESKTOP_BACKUP_DIR: /backups
-      # 桌面入口：按标签找到 entry 容器，端口用来生成打开桌面的地址
+      # 桌面入口：按标签找到 relay 容器并接入桌面的网络，端口用来生成打开桌面的地址
       DESKTOP_ENTRY: ${COMPOSE_PROJECT_NAME}
       DESKTOP_ENTRY_PORT: ${ADMIN_PORT:-5173}
       # 虚拟网络服务的接口，以及它首次启动时生成的访问令牌
@@ -111,8 +111,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      # 后端启动后马上把入口接入各台桌面的网络
-      entry:
+      # 后端启动后马上把它接入各台桌面的网络
+      relay:
         condition: service_started
     healthcheck:
       # eclipse-temurin:25-jre 不含 curl / wget，用 bash 的 /dev/tcp 请求健康检查接口并确认返回 UP
@@ -152,7 +152,7 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # 网站和全部桌面共用的入口，桌面按路径 /<桌面标识>/ 转发。单独一个服务，更新前后端时打开着的桌面不会断开。
+  # 网站和全部桌面共用的入口，桌面按路径 /<桌面标识>/ 转给 relay。单独一个服务，更新前后端时打开着的桌面不会断开。
   entry:
     image: deskberth-admin-entry:1
     logging: *logging
@@ -161,18 +161,40 @@ services:
       args:
         HTTP_PROXY: ${BUILD_PROXY:-}
         HTTPS_PROXY: ${BUILD_PROXY:-}
-    labels:
-      deskberth.entry: ${COMPOSE_PROJECT_NAME}
     ports:
       # 监听全部网卡。能登录的人可以控制 Docker，请使用强密码；只想本机访问时设置 ADMIN_BIND=127.0.0.1，桌面也一样
       - "${ADMIN_BIND:-0.0.0.0}:${ADMIN_PORT:-5173}:80"
     volumes:
       - entry-certs:/certs
-    # 不加入默认网络，入口接触不到数据库和后端，只能连到 frontend
+    # 不加入默认网络，入口接触不到数据库和后端，只能连到 frontend 和 relay。
+    # 也不能再接入别的网络：Docker Desktop 每次启动时从中随机选一个来转发端口，选中的网络被删除后，网站和桌面都会打不开
+    networks:
+      - entry
+    depends_on:
+      relay:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "--header", "Host: desktop.localhost", "http://127.0.0.1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # 把桌面的网页从 entry 转到各台桌面，后端按标签找到它，接入每台桌面自己的网络。不对外开放端口，原因见 entry/relay.conf。
+  relay:
+    # 和 entry 是同一个镜像，由 entry 构建
+    image: deskberth-admin-entry:1
+    pull_policy: never
+    logging: *logging
+    labels:
+      deskberth.entry: ${COMPOSE_PROJECT_NAME}
+    entrypoint: ["nginx", "-c", "/etc/nginx/relay.conf", "-g", "daemon off;"]
     networks:
       - entry
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "--header", "Host: desktop.localhost", "http://127.0.0.1/health"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/health"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -213,9 +235,8 @@ services:
 networks:
   # 只有后端和虚拟网络服务，后者接触不到数据库
   zerotier:
-  # 只有入口和 frontend
+  # 只有 entry、relay 和 frontend
   entry:
-    # Docker 按名称顺序选择默认出口，这个名字要排在桌面网络 deskberth-* 前面，新增桌面时入口的出口才不会切换
     name: berth-entry-${COMPOSE_PROJECT_NAME}
 
 volumes:

@@ -125,19 +125,24 @@ class ComposeTests(unittest.TestCase):
             return json.loads(result.stdout)
 
         # 虚拟网络服务默认不启动，也不能让其他服务依赖它；下面连同它一起检查。
-        self.assertEqual(sorted(config()["services"]), ["backend", "entry", "frontend", "postgres", "redis"])
+        self.assertEqual(sorted(config()["services"]), ["backend", "entry", "frontend", "postgres", "redis", "relay"])
         model = config("--profile", "network")
         services = model["services"]
         published = {(name, port["host_ip"], port["published"], port["target"])
                      for name, service in services.items() for port in service.get("ports", [])}
         self.assertEqual(published, {("entry", "0.0.0.0", "5173", 80)})
         self.assertEqual(services["backend"]["environment"]["DESKTOP_ENTRY_PORT"], "5173")
-        # 后端按标签找入口；入口只能连到 frontend，接触不到数据库和后端，网络名要排在桌面网络前面。
-        self.assertEqual(services["entry"]["labels"]["deskberth.entry"], "deskberth-admin")
+        # 后端按标签把 relay 接入桌面的网络；对外开端口的 entry 不能有这个标签，只能连一个网络，见 entry/relay.conf。
+        labelled = {name: service["labels"]["deskberth.entry"] for name, service in services.items()
+                    if "deskberth.entry" in service.get("labels", {})}
+        self.assertEqual(labelled, {"relay": "deskberth-admin"})
         self.assertEqual(services["backend"]["environment"]["DESKTOP_ENTRY"], "deskberth-admin")
+        self.assertEqual(services["relay"]["image"], services["entry"]["image"])
+        # 两者只能连到 frontend，接触不到数据库和后端。
         self.assertEqual(list(services["entry"]["networks"]), ["entry"])
-        self.assertEqual(sorted(name for name, service in services.items() if "entry" in service.get("networks", {})), ["entry", "frontend"])
-        self.assertLess(model["networks"]["entry"]["name"], "deskberth-")
+        self.assertEqual(list(services["relay"]["networks"]), ["entry"])
+        self.assertEqual(sorted(name for name, service in services.items() if "entry" in service.get("networks", {})),
+                         ["entry", "frontend", "relay"])
         sockets = [name for name, service in services.items()
                    if any(volume["target"] == "/var/run/docker.sock" for volume in service.get("volumes", []))]
         self.assertEqual(sockets, ["backend"])

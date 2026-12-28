@@ -25,7 +25,7 @@ class DesktopSpecsTest {
         val project = Path.of("../../entry")
         assumeTrue(Files.exists(project), "单独检出后端时没有入口的配置")
 
-        assertThat(Files.readString(project.resolve("desktop.inc"))).contains("proxy_pass http://deskberth-\$key-gateway:3000;")
+        assertThat(Files.readString(project.resolve("relay.conf"))).contains("proxy_pass http://deskberth-\$key-gateway:3000;")
         assertThat(Files.readString(project.resolve("nginx.conf"))).contains("server_name $DESKTOP_LOCAL_HOST;")
         val gateway = specs.gateway(sampleInstance(), "gateway:1")
         assertThat(gateway.name).isEqualTo("deskberth-0123456789ab-gateway")
@@ -129,8 +129,8 @@ class DesktopSpecsTest {
             dataVolume = "desktop_data_0123456789ab"; subscriptionUrl = "https://sub.example.com/link?token=1"; hostAccess = host
         }.let { specs.fingerprint(it, "desktop:1", "gateway:1", "proxy:1") }
 
-        assertThat(digest(host = false)).isEqualTo("30d623e111c1d9593a5cbe069bb2c1eb155d185f31d58829909373723993dbbd")
-        assertThat(digest(host = true)).isEqualTo("904e0f67da3a6582d38356f5f94f66d090ebf3bfc5e3fc03f5e5235934e639e2")
+        assertThat(digest(host = false)).isEqualTo("285b40466addcbbc3cf4e348facdb515a900751c6acf54c610d539ee8d01d263")
+        assertThat(digest(host = true)).isEqualTo("b97e87b1f1d106d417f9a9aa2fa1bfdce16f78dba94317eb16accca282222bae")
     }
 
     @Test
@@ -165,7 +165,8 @@ class DesktopSpecsTest {
         assertThat(config["proxy-groups"].map { it["empty-fallback"].asText() }).containsExactly("REJECT", "REJECT")
         // 选定的节点消失后，mihomo 改用组里的第一个
         assertThat(config.at("/proxy-groups/0/proxies").map { it.asText() }).containsExactly("REJECT", "AUTO")
-        assertThat(config["rules"].map { it.asText() }).containsExactly("MATCH,DESKBERTH")
+        // 节点不支持 UDP 时，mihomo 会跳过第一条规则，要靠第二条拦住
+        assertThat(config["rules"].map { it.asText() }).containsExactly("MATCH,DESKBERTH", "MATCH,REJECT")
         assertThat(config["external-controller"].asText()).isEqualTo("127.0.0.1:9090")
         assertThat(config["log-level"].asText()).isEqualTo("silent")
         // 重建容器时据此判断是不是同一份订阅

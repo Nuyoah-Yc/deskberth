@@ -15,8 +15,9 @@ const val DESKTOP_HTTPS = 3001
 const val DESKTOP_LOCAL_HOST = "desktop.localhost"
 
 /**
- * 网站和全部桌面共用的入口，即 `compose.admin.yaml` 里的 entry 服务，桌面自己不占用宿主机端口。
- * 后端把入口接入每台桌面自己的网络，入口按路径 `/<桌面标识>/` 转发；桌面之间仍然互不相通。
+ * 网站和全部桌面共用的入口，桌面自己不占用宿主机端口。对外开端口的是 `compose.admin.yaml` 里的 entry 服务，
+ * 它把 `/<桌面标识>/` 交给 relay 服务；后端把 relay 接入每台桌面自己的网络，桌面之间仍然互不相通。
+ * 这里管理的都是 relay。entry 不能接入桌面的网络，原因见 `entry/relay.conf`。
  */
 @Component
 class DesktopEntry(

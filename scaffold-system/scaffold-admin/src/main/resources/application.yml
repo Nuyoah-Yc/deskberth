@@ -43,7 +43,7 @@ scaffold:
   desktop:
     # 桌面备份的存放目录，每份备份一个子目录；含登录状态，请放在只有自己能访问的位置
     backup-dir: ${DESKTOP_BACKUP_DIR:./backups}
-    # 网站和全部桌面共用的入口，即 compose.admin.yaml 的 entry 服务：容器标签 deskberth.entry 的值，以及映射到宿主机的端口
+    # 网站和全部桌面共用的入口，见 compose.admin.yaml 的 entry 和 relay 服务：relay 的容器标签 deskberth.entry 的值，以及 entry 映射到宿主机的端口
     entry:
       id: ${DESKTOP_ENTRY:deskberth-admin}
       port: ${DESKTOP_ENTRY_PORT:5173}

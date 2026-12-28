@@ -332,7 +332,8 @@ class DesktopSpecs {
                     "interval" to 600, "tolerance" to 75, "empty-fallback" to BLOCKED_NODE,
                 ),
             ),
-            "rules" to listOf("MATCH,$NODE_GROUP"),
+            // 节点不支持 UDP 时，mihomo 会跳过第一条规则；没有第二条就改走直连，暴露宿主机的出口
+            "rules" to listOf("MATCH,$NODE_GROUP", "MATCH,$BLOCKED_NODE"),
         )
         return objectMapper.writeValueAsString(config)
     }

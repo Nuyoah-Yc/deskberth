@@ -72,7 +72,7 @@ class AlertInspector(
         }
         val closed = running.filter { views.getValue(it.id).warning == DesktopMonitor.ENTRY_WARNING }
         if (closed.isNotEmpty()) {
-            findings += Finding(AlertKind.ENTRY, "entry 服务", "管理后台的 entry 服务没有接通，${names(closed)}的网页打不开")
+            findings += Finding(AlertKind.ENTRY, "relay 服务", "管理后台的 relay 服务没有接通，${names(closed)}的网页打不开")
         }
         findings += offlineFindings(now, if (setting.checkNetwork) running else emptyList())
         findings += subscriptionFindings(now, running, unknown)

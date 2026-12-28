@@ -57,7 +57,7 @@
 
 - 网站用 `http://`，桌面用 `https://`，写错时会自动转到正确的地址。防火墙只需要放行 5173。
 - 其他设备必须用 HTTPS 打开桌面：浏览器不允许在普通 HTTP 下解码画面，会黑屏并提示 `requires a secure connection (HTTPS)`。证书是自签名的，首次打开时浏览器会提示不安全，确认一次后所有桌面都能用。证书保存在数据卷 `deskberth-admin_entry-certs` 里，更新后不变。
-- 停止或更新管理后台时 `entry` 保持运行，打开着的桌面不会断开，网站显示「管理后台没有运行」。只有更新 `entry` 自己时，网页连接会断开一下，桌面里的程序不受影响。
+- 停止或更新管理后台时 `entry` 和 `relay` 保持运行，打开着的桌面不会断开，网站显示「管理后台没有运行」。只有更新它们自己时，网页连接会断开一下，桌面里的程序不受影响。
 - 网站和桌面的协议或主机名不同，浏览器把它们当成两个网站，桌面里的程序读不到后台的登录状态。但有的浏览器会把为 HTTP 网站保存的密码也用在同一地址的 HTTPS 页面上，所以不要让浏览器保存后台的密码。
 - 全部桌面共用一个地址，浏览器会把它们当成同一个网站。如果一台桌面被入侵，它的网页可能影响同一个浏览器里打开的其他桌面。所以不要把互不信任的人用的桌面放在同一套后台里。
 - 在前面加反向代理时只转发网站，桌面仍然直接访问 5173。
@@ -78,12 +78,14 @@
 - **换链接**时，如果桌面正在运行，会先下载新的订阅，读到节点才保存并换用，读不到就不保存，桌面继续使用原来的。同时改了其他要重启的配置时，等重启后一起生效。
 - 订阅由这台电脑直接下载，不经过节点。下载不了时，桌面继续使用上次下载的节点，重启或重建容器后也一样。从来没有下载成功过的桌面可以打开，但不能上网，卡片上会说明原因，下载成功后自动恢复。
 - **提前提醒**：还有不到 3 天到期、流量剩下不到一成，或者自动更新一直失败时，详情里会说明，并按[故障告警](#故障告警)的设置推送。
-- 只使用订阅里的节点，不使用其中的分流规则。桌面的全部外网流量都走选定的节点，没有节点可用时断网，不会直接连接。
+- 只使用订阅里的节点，不使用其中的分流规则。桌面的全部外网流量都走选定的节点，没有节点可用时断网，不会直接连接。节点不支持 UDP 时，UDP 流量会被拦下：网页会自动改用 TCP，只有网页语音、视频通话这类必须走 UDP 的功能用不了。
 - 有些机场的节点地址只是代号，要按订阅自带的 `hosts` 换成真正的服务器。后台会自动处理，只采用节点用得到的条目；订阅更新后约半分钟内跟着更新。
 - 第一次使用时要下载 mihomo 镜像，约 40 MB。每台桌面的订阅代理占用几十 MB 内存。
 - 节点的服务器地址由机场决定，后台不检查它是不是局域网地址。请只使用信任的机场。
 
 从旧版升级：以前可以选「上游代理」或「直连」，现在已经去掉。用这两种方式的桌面，正在运行的不受影响，但再次启动、重启或备份之前，要先编辑桌面，填写订阅链接。
+
+2026-12-28 之前的版本，在节点不支持 UDP 时会让 UDP 流量直接连接，网站可能看到这台电脑的公网 IP。升级后，已有的桌面会提示需要重启，重启后才会拦下这类流量。
 
 ## 虚拟网络
 
@@ -212,7 +214,7 @@ hardware = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
 | 桌面异常 | 桌面或网关退出、没有响应，启动、重启、备份等操作失败，或没有人操作却超过 10 分钟没有就绪。自己停止的桌面不算 |
 | 桌面无法上网 | 从运行中的桌面访问公网失败，多半是节点断开。每 5 分钟检测一次，可以在设置里关闭 |
 | 订阅需要处理 | 订阅已到期或流量用完，3 天内到期，流量剩下不到一成，或者一直没能更新。自动更新失败时，原因会写在告警里 |
-| 桌面网页打不开 | `entry` 服务没有接通桌面的网络。它自己没有运行时，网站也打不开 |
+| 桌面网页打不开 | `relay` 服务没有运行，或没有接通桌面的网络。网站不受影响；网站也打不开时，检查 `entry` 服务 |
 | 磁盘空间不足 | Docker 数据所在的磁盘或备份所在的磁盘，剩余低于设定值，默认 20 GB |
 | Docker、Redis、数据库连不上 | 数据库断开期间记录写不进去，会先推送，恢复后补一条记录 |
 
@@ -282,7 +284,9 @@ docker run --rm -v 数据卷名:/config -v "$PWD/backups/备份文件夹:/bak:ro
 
 每个容器各自最多创建 16384 个进程和线程，防止失控的程序拖垮整台宿主机。升级前创建的桌面，下次启动或重启时生效。
 
-这些容器都不映射宿主机端口。后端把 `entry` 接入每台桌面的网络来转发网页，桌面之间仍然互不相通；`entry` 只能连到 `frontend`，接触不到数据库和后端。
+这些容器都不映射宿主机端口。网页先到 `entry`，再由 `relay` 转到桌面：后端把 `relay` 接入每台桌面的网络，桌面之间仍然互不相通。这两个服务只能连到 `frontend`，接触不到数据库和后端。
+
+`entry` 自己不接入桌面的网络。Docker Desktop 每次启动时，会从容器连着的网络里随机选一个来转发宿主机端口；以前 `entry` 连着全部桌面，选中的那台桌面删除或重建后，网站和其他桌面就都打不开了。
 
 桌面的网络固定使用 `172.16.0.0/12` 里的小网段（/28），优先从 `172.16.128.0` 开始，避开本机已有的 Docker 网络。网关只放行这个范围，网段落在外面时桌面显示运行中，网页却会报 504。早先由 Docker 自动分配、落在 `192.168.x.x` 的网络不会自动更换，桌面重建容器时才换到新网段：修改这台桌面的配置后重启即可，只点重启不会重建。
 
@@ -385,7 +389,7 @@ docker run --rm -v 数据卷名:/config -v "$PWD/backups/备份文件夹:/bak:ro
 | 配置换算成容器参数 | `service/DesktopSpecs.kt`，环境变量与根目录 `compose.yaml` 对应，两边要同步修改 |
 | 启停流程、自动恢复 | `service/DesktopOperator.kt` |
 | 订阅 | 读取节点、测速、切换、更换链接在 `service/DesktopSubscriptions.kt`，状态、提醒和报错的说明在 `domain/Subscriptions.kt`，mihomo 配置在 `service/DesktopSpecs.kt` |
-| 统一入口 | 网站和桌面的分流、转发规则在根目录 `entry`，接入网络和生成地址在 `service/DesktopEntry.kt` |
+| 统一入口 | 网站和桌面的分流在 `entry/nginx.conf`，转发到各台桌面在 `entry/relay.conf`，接入网络和生成地址在 `service/DesktopEntry.kt` |
 | 虚拟网络 | 网络和设备在 `scaffold-modules/.../modules/network`，其中 `service/ZeroTierController.kt` 调用控制器；桌面的加入和退出在 `service/DesktopNetwork.kt`；前端在 `scaffold-vue/src/modules/network` |
 | 备份与恢复 | `service/DesktopBackups.kt` |
 | 实时状态与推送 | `service/DesktopMonitor.kt` |
@@ -395,4 +399,4 @@ docker run --rm -v 数据卷名:/config -v "$PWD/backups/备份文件夹:/bak:ro
 | 前端页面 | `scaffold-vue/src/modules/desktop`，门户和「我的桌面」在 `scaffold-vue/src/views/portal` |
 | 测试 | `scaffold-modules/src/test`、`scaffold-admin/src/test/.../DesktopApiTest.kt` 和 `MyDesktopApiTest.kt`（用内存版引擎，不创建真实容器）、`VirtualNetworkApiTest.kt`（连接真实的 ZeroTier 控制器容器）、`scaffold-vue/src/modules/desktop/__tests__` |
 
-本机开发时后端连接本机 Docker：Windows 用命名管道，其他系统用 `/var/run/docker.sock`。需要连接别处时设置 `scaffold.desktop.docker-host`。打开桌面需要统一入口，用 `docker compose -f compose.admin.yaml up -d entry` 单独启动。虚拟网络需要一个 ZeroTier 控制器，用 `ZEROTIER_URL` 和 `ZEROTIER_TOKEN_FILE` 指定它的接口地址和令牌文件；不设置时，「虚拟网络」提示服务不可用，其他功能照常。`security/chromium-seccomp.json` 在后端资源目录里有一份副本，单元测试会核对两份是否一致。
+本机开发时后端连接本机 Docker：Windows 用命名管道，其他系统用 `/var/run/docker.sock`。需要连接别处时设置 `scaffold.desktop.docker-host`。打开桌面需要统一入口，用 `docker compose -f compose.admin.yaml up -d entry` 单独启动，会连同 `relay` 一起启动。虚拟网络需要一个 ZeroTier 控制器，用 `ZEROTIER_URL` 和 `ZEROTIER_TOKEN_FILE` 指定它的接口地址和令牌文件；不设置时，「虚拟网络」提示服务不可用，其他功能照常。`security/chromium-seccomp.json` 在后端资源目录里有一份副本，单元测试会核对两份是否一致。
