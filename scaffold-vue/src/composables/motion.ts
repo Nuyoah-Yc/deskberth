@@ -156,17 +156,14 @@ export function revealPage(page: HTMLElement | null) {
 }
 
 /* ── 外壳首次入场：品牌 → 导航组（from start）→ 顶栏 ── */
-export function playShellEntrance(frame: HTMLElement) {
-  if (skipMotion()) {
-    frame.classList.add('is-entrance-ready')
-    return
-  }
+export function playShellEntrance(frame: HTMLElement, onReady: () => void) {
+  if (skipMotion()) return onReady()
   const brand = frame.querySelectorAll('.rail-brand')
   const groups = frame.querySelectorAll('.nav-group')
   const top = frame.querySelectorAll('.topbar > *')
   const tl = gsap.timeline({ paused: true })
   tl.set([...brand, ...groups, ...top], { opacity: 0, y: 8 })
-  tl.add(() => frame.classList.add('is-entrance-ready'))
+  tl.add(onReady)
   tl.to(brand, { opacity: 1, y: 0, duration: 0.6, ease: EASE.reveal }, 0)
   tl.to(groups, { opacity: 1, y: 0, duration: 0.6, ease: EASE.reveal, stagger: { each: 0.06, from: 'start' } }, 0.08)
   tl.to(top, { opacity: 1, y: 0, duration: 0.5, ease: EASE.reveal, stagger: 0.04 }, 0.14)

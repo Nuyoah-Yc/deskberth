@@ -246,16 +246,19 @@
 }
 :root[data-theme="dark"] .bar-col { background: linear-gradient(180deg, rgba(255, 255, 255, .2), rgba(255, 255, 255, .1)); }
 .bar-slot.is-hover .bar-col { background: linear-gradient(180deg, rgba(var(--shade), .32), rgba(var(--shade), .2)); }
-.bar-col.is-highlight {
+:root[data-theme="dark"] .bar-slot.is-hover .bar-col:not(.is-highlight) { background: linear-gradient(180deg, rgba(255, 255, 255, .32), rgba(255, 255, 255, .2)); }
+.bar-slot .bar-col.is-highlight {
   background: var(--hatch), linear-gradient(180deg, var(--lime), #a6e86a);
   box-shadow: 0 6px 18px rgba(130, 221, 45, .32);
 }
 .bar-failed { position: absolute; inset: 0 0 auto 0; background: var(--red); opacity: .78; }
+/* 放在绘图区上方的留白里：最高的柱子占满高度，放在里面会被挡住 */
 .bar-readout {
   position: absolute;
-  top: 0;
+  top: -18px;
   left: 50%;
   translate: -50% 0;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 650;

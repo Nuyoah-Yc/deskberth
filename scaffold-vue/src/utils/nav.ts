@@ -48,6 +48,20 @@ export function leavesOf(nodes: NavNode[]): NavLeaf[] {
   return nodes.flatMap(node => (isBranch(node) ? leavesOf(node.children) : [node]))
 }
 
+/** 侧栏分段：相邻的顶层单页合成一段，否则每个页面各占一组，间距比同组的菜单大一截 */
+export function navSections(groups: NavGroup[]): NavGroup[] {
+  const sections: NavGroup[] = []
+  for (const group of groups) {
+    const last = sections[sections.length - 1]
+    if (group.single && last?.single) {
+      sections[sections.length - 1] = { ...last, nodes: [...last.nodes, ...group.nodes], items: [...last.items, ...group.items] }
+    } else {
+      sections.push(group)
+    }
+  }
+  return sections
+}
+
 export function buildNavigation(tree: RouteItem[], isRegistered: (component: string) => boolean): Navigation {
   const pages: PageRoute[] = []
   const missing: string[] = []

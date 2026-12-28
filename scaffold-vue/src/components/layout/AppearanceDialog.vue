@@ -20,7 +20,7 @@ const densities: Array<{ label: string; value: Density }> = [
 </script>
 
 <template>
-  <Modal :open="open" title="外观设置" sub="仅保存在当前浏览器" :width="460" close-on-overlay @close="emit('close')">
+  <Modal :open="open" title="外观设置" sub="仅保存在当前浏览器" :width="520" close-on-overlay @close="emit('close')">
     <div class="pref-list">
       <div class="pref-row">
         <div>

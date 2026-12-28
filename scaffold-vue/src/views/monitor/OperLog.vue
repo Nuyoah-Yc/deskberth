@@ -210,7 +210,7 @@ async function clearAll() {
     <template #cell-url="{ row }">
       <span style="display: inline-flex; align-items: center; gap: 6px; min-width: 0">
         <Tag :tone="METHOD_TONE[row.method] ?? 'neutral'">{{ row.method }}</Tag>
-        <span class="mono ellipsis muted" style="max-width: 220px">{{ row.url }}</span>
+        <span class="mono ellipsis muted" style="max-width: 220px" :title="row.url">{{ row.url }}</span>
       </span>
     </template>
     <template #cell-ip="{ row }">

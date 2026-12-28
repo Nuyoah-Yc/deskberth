@@ -7,7 +7,7 @@ import { navGroups } from '@/composables/auth'
 import { appearance } from '@/composables/appearance'
 import { slideThumb } from '@/composables/motion'
 import { APP, type NavNode } from '@/data'
-import { isBranch, leavesOf } from '@/utils/nav'
+import { isBranch, leavesOf, navSections } from '@/utils/nav'
 
 const emit = defineEmits<{ (e: 'navigate'): void }>()
 
@@ -15,6 +15,7 @@ const route = useRoute()
 const router = useRouter()
 const nav = ref<HTMLElement | null>(null)
 const thumb = ref<HTMLElement | null>(null)
+const sections = computed(() => navSections(navGroups.value))
 
 // 详情页等不进导航的页面，高亮其上级列表页
 const activeKey = computed(() => String(route.meta.navKey ?? route.name ?? ''))
@@ -73,7 +74,7 @@ watch(() => [navGroups.value, appearance.railCollapsed], () => nextTick(() => sy
 
     <nav ref="nav" class="rail-nav">
       <span v-show="hasActive" ref="thumb" class="nav-thumb m-pill" aria-hidden="true" />
-      <div v-for="group in navGroups" :key="group.key" class="nav-group">
+      <div v-for="group in sections" :key="group.key" class="nav-group">
         <div v-if="!group.single" class="nav-group-title">{{ group.label }}</div>
         <NavTree :nodes="group.nodes" :active-key="activeKey" :opened="opened" @go="go" @toggle="toggle" />
       </div>

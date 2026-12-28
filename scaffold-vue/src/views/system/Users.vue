@@ -38,7 +38,7 @@ onQueryChange((query) => {
 })
 
 const columns: Column[] = [
-  { key: 'nickname', title: '用户', minWidth: 200, sortable: true },
+  { key: 'nickname', title: '用户', minWidth: 160, sortable: true },
   { key: 'deptName', title: '部门', sortable: true },
   { key: 'postName', title: '岗位' },
   { key: 'roleName', title: '角色' },
@@ -301,7 +301,7 @@ async function batchRemove(ids: (string | number)[]) {
     :list="list"
     :columns="columns"
     selectable
-    :min-width="1040"
+    :min-width="900"
     :alt-view="view === 'board'"
   >
     <template #actions>

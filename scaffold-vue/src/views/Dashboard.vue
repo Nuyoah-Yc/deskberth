@@ -257,7 +257,7 @@ onMounted(() => {
       </section>
 
       <!-- 04 数据权限分布 -->
-      <section class="bento bento-third">
+      <section class="bento bento-third bento-scope">
         <div class="bento-head">
           <SectionLabel title="数据权限分布" />
           <span class="bento-meta">按角色范围</span>

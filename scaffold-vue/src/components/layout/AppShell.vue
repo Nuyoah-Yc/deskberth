@@ -21,6 +21,8 @@ const commandOpen = ref(false)
 const appearanceOpen = ref(false)
 const passwordOpen = ref(false)
 const scrolled = ref(false)
+// 类名由 Vue 管理：直接加在元素上的会在收起导航时被冲掉，导航和顶栏随之透明
+const entranceReady = ref(false)
 
 // 内容滚动后顶栏凝结：只切换一层静态玻璃的 opacity，不补间 backdrop-filter
 function onContentScroll() {
@@ -32,6 +34,7 @@ const mq = window.matchMedia('(max-width: 820px)')
 const syncMobile = () => { mobile.value = mq.matches; if (!mq.matches) mobileOpen.value = false }
 
 const frameClass = computed(() => ({
+  'is-entrance-ready': entranceReady.value,
   'is-collapsed': appearance.railCollapsed && !mobile.value,
   'is-mobile-open': mobile.value && mobileOpen.value,
 }))
@@ -72,7 +75,7 @@ onMounted(() => {
   syncMobile()
   mq.addEventListener('change', syncMobile)
   document.addEventListener('keydown', onGlobalKey)
-  if (frame.value) playShellEntrance(frame.value)
+  if (frame.value) playShellEntrance(frame.value, () => { entranceReady.value = true })
 })
 onBeforeUnmount(() => {
   mq.removeEventListener('change', syncMobile)

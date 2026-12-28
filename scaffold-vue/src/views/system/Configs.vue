@@ -344,12 +344,12 @@ async function remove(row: ConfigRow) {
     <template #cell-key="{ row }"><span class="code-chip">{{ row.key }}</span></template>
     <template #cell-value="{ row }">
       <span style="display: inline-flex; align-items: center; gap: 6px">
-        <span class="mono ellipsis" style="display: inline-block; max-width: 220px">{{ revealed.has(row.id) ? row.value : displayConfigValue(row.key, row.value, row.remark) }}</span>
+        <span class="mono ellipsis" style="display: inline-block; max-width: 220px" :title="revealed.has(row.id) ? row.value : displayConfigValue(row.key, row.value, row.remark)">{{ revealed.has(row.id) ? row.value : displayConfigValue(row.key, row.value, row.remark) }}</span>
         <IconButton v-if="inferConfigKind(row.key, row.value, row.remark).kind === 'secret'" name="eye" :label="revealed.has(row.id) ? '隐藏参数值' : '显示参数值'" small @click="toggleReveal(row.id)" />
       </span>
     </template>
     <template #cell-builtin="{ row }"><Tag :tone="row.builtin ? 'info' : 'neutral'">{{ row.builtin ? '系统内置' : '自定义' }}</Tag></template>
-    <template #cell-remark="{ row }"><span class="muted">{{ row.remark || '—' }}</span></template>
+    <template #cell-remark="{ row }"><span class="cell-text muted" style="max-width: 330px" :title="row.remark || undefined">{{ row.remark || '—' }}</span></template>
     <template #cell-actions="{ row }">
       <div class="row-actions">
         <PermissionButton perm="system:config:edit" icon-only icon="edit" label="编辑" @click="openEdit(row)" />

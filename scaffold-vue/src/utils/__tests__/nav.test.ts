@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildNavigation, isBranch, modulePageKey } from '../nav.ts'
+import { buildNavigation, isBranch, modulePageKey, navSections } from '../nav.ts'
 
 const registered = (component: string) => component !== 'crm/unknown/index'
 
@@ -52,6 +52,21 @@ test('hidden and parameterized pages register routes and highlight their list pa
     ['/hidden/page', 'hidden-page'],
   ])
   assert.deepEqual(pages[1].crumbs, ['客户中心', '客户'])
+})
+
+test('adjacent top-level pages share one sidebar section', () => {
+  const page = (id: number, name: string) => ({ id, name, path: `/${name}`, component: `${name}/index` })
+  const { groups } = buildNavigation([
+    page(1, 'dashboard'), page(2, 'desktop'), page(3, 'network'),
+    { id: 100, name: 'system', path: '/system', children: [page(101, 'user')] },
+    page(4, 'about'),
+  ], registered)
+  assert.deepEqual(navSections(groups).map(s => [s.single ?? false, s.nodes.map(n => n.label)]), [
+    [true, ['dashboard', 'desktop', 'network']],
+    [false, ['user']],
+    [true, ['about']],
+  ])
+  assert.equal(groups.length, 5)
 })
 
 test('unregistered components are reported and left out', () => {

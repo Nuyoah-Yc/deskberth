@@ -77,6 +77,8 @@
 .field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 /* 自身定宽的控件（分段选择器等）不被纵向 flex 拉伸成整行，避免槽右侧大片空白 */
 .field > .segmented { align-self: flex-start; max-width: 100%; }
+/* 与同一行的输入框等高，开关才会和旁边的内容居中对齐 */
+.field:not(.span-2) > .switch { min-height: var(--control-h); }
 .field-label {
   display: flex;
   align-items: center;
@@ -105,7 +107,8 @@
   transition: border-color .2s ease, box-shadow .2s ease, background .2s ease;
 }
 .input-shell:hover { border-color: rgba(var(--shade), .18); }
-:root[data-theme="dark"] .input-shell:hover { border-color: rgba(255, 255, 255, .16); }
+/* 深色规则用 :where 降低优先级，只换底色，不盖掉报错、选中、语义色等状态 */
+:where(:root[data-theme="dark"]) .input-shell:hover { border-color: rgba(255, 255, 255, .16); }
 .input-shell:focus-within {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -311,7 +314,7 @@
   cursor: pointer;
   transition: border-color .2s ease, background .2s ease;
 }
-:root[data-theme="dark"] .file-drop { border-color: rgba(255, 255, 255, .2); }
+:where(:root[data-theme="dark"]) .file-drop { border-color: rgba(255, 255, 255, .2); }
 .file-drop:hover:not(.is-disabled), .file-drop.is-over { border-color: var(--blue); background: var(--blue-soft); }
 .file-drop:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .file-drop.is-disabled { opacity: .55; cursor: not-allowed; }
@@ -437,7 +440,7 @@
   color: var(--ink-muted);
   background: rgba(var(--shade), .065);
 }
-:root[data-theme="dark"] .tag { background: rgba(255, 255, 255, .07); }
+:where(:root[data-theme="dark"]) .tag { background: rgba(255, 255, 255, .07); }
 .tag-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; flex: none; }
 .tag.tone-ok { color: var(--leaf-text); background: var(--lime-soft); }
 .tag.tone-ok .tag-dot { background: var(--lime); box-shadow: 0 0 0 3px var(--lime-soft); }
@@ -475,6 +478,8 @@
 
 /* ── 数据表格 ───────────────────────────────────────────────── */
 .table-wrap { position: relative; overflow-x: auto; overflow-y: clip; }
+/* 没有分页的表格在面板底部：吸附的操作列是实色，不裁剪会盖住圆角 */
+.panel > .table-wrap:last-child { border-radius: 0 0 calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px); }
 .table {
   width: 100%;
   min-width: 720px;
@@ -508,12 +513,16 @@
   vertical-align: middle;
   white-space: nowrap; /* 中文短字段不逐字折行；长文本由单元格插槽自行省略 */
 }
+/* 左侧有树的列表窄了一截，收紧单元格间距，少一些横向滚动 */
+.split .table th, .split .table td { padding-inline: calc(var(--cell-px) - 4px); }
 .table .cell-text { display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .table tbody tr { transition: background .15s ease; }
 .table tbody tr:hover { background: var(--hover-bg); }
 .table tbody tr.is-selected { background: var(--blue-soft); }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table .col-check { width: 44px; padding-right: 0; }
+/* 行内元素按文字基线对齐会上下偏几像素 */
+.table .col-check .checkbox, .table td > .switch { display: flex; width: fit-content; }
 .table .col-actions { text-align: right; white-space: nowrap; }
 /* 操作列吸附在右侧：表格横向滚动时行操作始终可见 */
 .table th.col-actions, .table td.col-actions { position: sticky; right: 0; z-index: 1; background: var(--surface-solid); box-shadow: inset 1px 0 0 var(--line); }
